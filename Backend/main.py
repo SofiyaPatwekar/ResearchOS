@@ -14,7 +14,7 @@ from core.auth import get_current_user
 from core.database import db_get
 from dataset_versioning.router import router as dataset_router
 from tracking_plugin.router import router as tracking_router
-from experiments.router import router as experiments_router
+from experiments.router import router as experiments_router, enrich_experiments
 from projects.router import router as projects_router
 from lineage.router import router as lineage_router
 from settings.router import router as settings_router
@@ -115,6 +115,7 @@ async def get_dashboard(user: dict = Depends(get_current_user)):
             except ValueError:
                 pass
 
+    recent_experiments = await enrich_experiments(token, user_id, recent_experiments)
     return {
         "stats": {
             "total_datasets": len(recent_datasets),
@@ -133,11 +134,16 @@ async def get_dashboard(user: dict = Depends(get_current_user)):
 async def get_results(user: dict = Depends(get_current_user)):
     token = user["_token"]
     user_id = user["id"]
-    return await db_get("experiments", token, {
+    res = await db_get("experiments", token, {
         "user_id": f"eq.{user_id}",
         "status": "eq.completed",
-        "order": "accuracy.desc",
+        "order": "accuracy.desc.nullslast",
     })
+    res.sort(
+        key=lambda r: float(r["accuracy"]) if r.get("accuracy") is not None else -1.0,
+        reverse=True,
+    )
+    return await enrich_experiments(token, user_id, res)
 
 if __name__ == "__main__":
     import uvicorn

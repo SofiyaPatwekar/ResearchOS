@@ -351,6 +351,7 @@ export default function App() {
                 onBack={() => setExperimentsView('list')}
                 onViewDataset={viewDatasetFromExp}
                 onViewLineage={viewLineage}
+                onClone={(newId) => setSelectedExpId(newId)}
               />
             )}
 

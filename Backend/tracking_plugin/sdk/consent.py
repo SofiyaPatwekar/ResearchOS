@@ -85,7 +85,7 @@ def sync_batch_to_backend(
     }
 
     try:
-        with httpx.Client(timeout=15.0) as client:
+        with httpx.Client(timeout=30.0) as client:
             resp = client.post(f"{api_url.rstrip('/')}/api/tracking/sync", json=payload, headers=headers)
             if resp.status_code in (200, 201):
                 return resp.json()

@@ -42,9 +42,7 @@ export default function Tracking() {
       const sessions = await fetchTracking();
       if (sessions && sessions.length > 0) {
         setSession(sessions[0]);
-        if (sessions[0].status === 'paused') {
-          setTracking(false);
-        }
+        setTracking(sessions[0].status !== 'paused');
       }
     } catch (err) {
       console.error('Failed to load tracking session', err);
@@ -195,7 +193,7 @@ export default function Tracking() {
                         </svg>
                       </span>
                       <div className="tracking-item-content">
-                        <span className="tracking-item-name">{d.name || d.label}</span>
+                        <span className="tracking-item-name">{d.name || d.label || d.title}</span>
                         <span className="tracking-item-version">{d.version || 'V1'}</span>
                       </div>
                       <span className="tracking-item-action">{d.action || 'loaded'}</span>
@@ -224,10 +222,10 @@ export default function Tracking() {
                         </svg>
                       </span>
                       <div className="tracking-item-content">
-                        <span className="tracking-item-name">{e.name || 'Experiment'}</span>
-                        <span className="tracking-item-model">{e.model || 'Transformer'}</span>
+                        <span className="tracking-item-name">{e.name || e.title || 'Experiment'}</span>
+                        <span className="tracking-item-model">{e.model || 'Estimator'}</span>
                       </div>
-                      <span className="tracking-item-acc">{e.accuracy ? `${e.accuracy}%` : '—'}</span>
+                      <span className="tracking-item-acc">{e.accuracy != null ? `${e.accuracy}%` : '—'}</span>
                       <span className="tracking-item-status">{e.status || 'completed'}</span>
                       <span className="tracking-item-timestamp">{e.time || 'just now'}</span>
                     </div>
@@ -256,7 +254,7 @@ export default function Tracking() {
                         </svg>
                       </span>
                       <div className="tracking-item-content">
-                        <span className="tracking-item-name">{m.name}</span>
+                        <span className="tracking-item-name">{m.name || m.title}</span>
                       </div>
                       <span className="tracking-item-sub">{m.epochs ? `${m.epochs} epochs` : '—'}</span>
                       <span className="tracking-item-sub">{m.size || '—'}</span>
@@ -355,14 +353,14 @@ export default function Tracking() {
           <div className="tracking-code-card card-shadow">
             <h3 className="tracking-code-title">Python SDK</h3>
             <pre className="tracking-code-block">
-{`import researchos as ros
+{`from tracking_plugin import sdk
 
-ros.init(project="PRJ-0042")
-
-with ros.experiment("bert-large-v3"):
-    model.fit(X_train, y_train)
-    ros.log_metric("accuracy", 0.942)
-    ros.log_dataset("pubmed-v4")`}
+sdk.start(project_id="My Project", token="YOUR_SDK_TOKEN")
+df = pd.read_csv("dataset.csv")
+model.fit(X_train, y_train)
+sdk.log_metrics({"accuracy": acc, "f1": f1})
+sdk.stop()
+sdk.sync()`}
             </pre>
           </div>
         </div>

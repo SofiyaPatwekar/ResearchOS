@@ -39,6 +39,17 @@ def start(
     print(f"[ResearchOS SDK] Tracking activated. Session: {_CURRENT_SESSION_ID}")
     return _CURRENT_SESSION_ID
 
+
+def log_metric(name: str, value: Any, model_name: Optional[str] = None) -> bool:
+    """Log a single evaluation metric (e.g. accuracy, precision, recall, f1, loss) on the active/latest run."""
+    return buffer.log_metrics({name: value}, model_name=model_name)
+
+
+def log_metrics(metrics: Dict[str, Any], model_name: Optional[str] = None) -> bool:
+    """Log evaluation metrics dict (0-1 values for accuracy/precision/recall/f1 are auto-scaled to 0-100%)."""
+    return buffer.log_metrics(metrics, model_name=model_name)
+
+
 def stop(
     auto_prompt: bool = True,
     auto_sync: bool = False,

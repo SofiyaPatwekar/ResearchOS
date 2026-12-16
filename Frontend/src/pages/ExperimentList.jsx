@@ -10,6 +10,18 @@ function MetricCell({ val }) {
   return <span className={`experiment-list-metric-val ${level}`}>{num.toFixed(1)}%</span>;
 }
 
+function parseExecSeconds(timeStr) {
+  if (!timeStr || typeof timeStr !== 'string') return Infinity;
+  let total = 0;
+  const h = timeStr.match(/(\d+(?:\.\d+)?)h/);
+  const m = timeStr.match(/(\d+(?:\.\d+)?)m/);
+  const s = timeStr.match(/(\d+(?:\.\d+)?)s/);
+  if (h) total += parseFloat(h[1]) * 3600;
+  if (m) total += parseFloat(m[1]) * 60;
+  if (s) total += parseFloat(s[1]);
+  return total || Infinity;
+}
+
 function ExperimentRow({ exp, onSelect, onViewDataset }) {
   const name = exp.name || 'Untitled Experiment';
   const model = exp.model || 'Unknown Model';
@@ -31,7 +43,7 @@ function ExperimentRow({ exp, onSelect, onViewDataset }) {
     >
       <div style={{ minWidth: 0 }}>
         <p className="experiment-list-cell-name">{name}</p>
-        <p className="experiment-list-cell-sub">{exp.id ? exp.id.slice(0, 8) : ''} · {exp.project_name || exp.project || 'Project'}</p>
+        <p className="experiment-list-cell-sub">{exp.id ? exp.id.slice(0, 8) : ''} · {exp.project_name || exp.project || 'Standalone'}</p>
       </div>
       <div style={{ minWidth: 0 }}>
         <p className="experiment-list-cell-primary">{model}</p>
@@ -39,7 +51,11 @@ function ExperimentRow({ exp, onSelect, onViewDataset }) {
       </div>
       <div style={{ minWidth: 0 }}>
         <button
-          onClick={e => { e.stopPropagation(); onViewDataset?.(exp.dataset_id || exp.datasetId); }}
+          onClick={e => {
+            e.stopPropagation();
+            const dsId = exp.dataset_id || exp.datasetId;
+            if (dsId) onViewDataset?.(dsId);
+          }}
           className="experiment-list-ds-btn"
         >
           {datasetName}
@@ -85,14 +101,19 @@ export default function ExperimentList({ onSelect, onNew, onViewDataset }) {
     };
   }, []);
 
+  const searchLower = search.toLowerCase();
   const filtered = experiments
     .filter(e => statusFilter === 'all' || e.status === statusFilter)
-    .filter(e => (e.name || '').toLowerCase().includes(search.toLowerCase()) ||
-                 (e.model || '').toLowerCase().includes(search.toLowerCase()) ||
-                 (e.project || '').toLowerCase().includes(search.toLowerCase()))
+    .filter(e =>
+      (e.name || '').toLowerCase().includes(searchLower) ||
+      (e.model || '').toLowerCase().includes(searchLower) ||
+      (e.project_name || e.project || '').toLowerCase().includes(searchLower) ||
+      (e.dataset_name || e.dataset || '').toLowerCase().includes(searchLower)
+    )
     .sort((a, b) => {
-      if (sortBy === 'accuracy') return (b.accuracy ?? -1) - (a.accuracy ?? -1);
-      if (sortBy === 'f1') return (b.f1 ?? -1) - (a.f1 ?? -1);
+      if (sortBy === 'accuracy') return (Number(b.accuracy ?? -1)) - (Number(a.accuracy ?? -1));
+      if (sortBy === 'f1') return (Number(b.f1 ?? -1)) - (Number(a.f1 ?? -1));
+      if (sortBy === 'time') return parseExecSeconds(a.execution_time || a.executionTime) - parseExecSeconds(b.execution_time || b.executionTime);
       return 0;
     });
 
@@ -124,7 +145,7 @@ export default function ExperimentList({ onSelect, onNew, onViewDataset }) {
           { label: 'Total Runs', val: stats.total, sub: 'all time', accentBg: '#E6F7F5', icon: <svg width="18" height="18" fill="none" viewBox="0 0 18 18"><path d="M7 2.5v6L4 15h10l-3-6.5V2.5" stroke="#14B8A6" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round"/><path d="M7 2.5h4" stroke="#14B8A6" strokeWidth="1.35" strokeLinecap="round"/><circle cx="6.5" cy="12" r="0.9" fill="#14B8A6"/><circle cx="9.5" cy="11" r="0.7" fill="#14B8A6"/></svg> },
           { label: 'Completed', val: stats.completed, sub: 'successful', accentBg: '#DCFCE7', icon: <svg width="18" height="18" fill="none" viewBox="0 0 18 18"><circle cx="9" cy="9" r="6.5" stroke="#16A34A" strokeWidth="1.35"/><path d="M5.5 9l2.5 2.5 4.5-4.5" stroke="#16A34A" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg> },
           { label: 'Running', val: stats.running, sub: 'in progress', accentBg: '#E6F7F5', icon: <svg width="18" height="18" fill="none" viewBox="0 0 18 18"><path d="M3 9h3l2.5-5 3 10 2-5H15" stroke="#0F9D8A" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round"/></svg> },
-          { label: 'Best Accuracy', val: `${stats.best}%`, sub: 'across all runs', accentBg: '#ECFEFF', icon: <svg width="18" height="18" fill="none" viewBox="0 0 18 18"><path d="M3 12.5L7 8l3.5 3L14 5.5l2.5 2" stroke="#22D3EE" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/><path d="M3 15h12" stroke="#22D3EE" strokeWidth="1.5" strokeLinecap="round"/></svg> },
+          { label: 'Best Accuracy', val: stats.best, sub: 'across all runs', accentBg: '#ECFEFF', icon: <svg width="18" height="18" fill="none" viewBox="0 0 18 18"><path d="M3 12.5L7 8l3.5 3L14 5.5l2.5 2" stroke="#22D3EE" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/><path d="M3 15h12" stroke="#22D3EE" strokeWidth="1.5" strokeLinecap="round"/></svg> },
         ].map(s => (
           <div key={s.label} className="experiment-list-stat-card card-shadow">
             <div className="experiment-list-stat-icon-wrap" style={{ backgroundColor: s.accentBg }}>{s.icon}</div>
@@ -171,10 +192,12 @@ export default function ExperimentList({ onSelect, onNew, onViewDataset }) {
           ))}
         </div>
         <div className="experiment-list-table-body">
-          {filtered.length === 0 ? (
+          {loading ? (
+            <div style={{ textAlign: 'center', padding: '48px 16px', color: '#64748B' }}>Loading experiments…</div>
+          ) : filtered.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '48px 16px', color: '#64748B' }}>
               <p style={{ fontWeight: 600, color: '#0F172A', marginBottom: 4 }}>No experiments found</p>
-              <p style={{ fontSize: '13px', marginBottom: 16 }}>Configure and launch your first ML training run.</p>
+              <p style={{ fontSize: '13px', marginBottom: 16 }}>Configure and log your first ML experiment run.</p>
               <button onClick={onNew} className="experiment-list-new-btn" style={{ margin: '0 auto' }}>
                 + New Experiment
               </button>

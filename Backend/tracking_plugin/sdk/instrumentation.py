@@ -1,13 +1,24 @@
 import functools
+import threading
 import time
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 from tracking_plugin.sdk.buffer import buffer
 from tracking_plugin.sdk.fingerprint import compute_sha256
 
 # Storage for original unpatched functions
 _ORIGINAL_FUNCS: Dict[str, Any] = {}
 _IS_INSTRUMENTED = False
+_FIT_STATE = threading.local()
+
+
+def _get_fit_depth() -> int:
+    return getattr(_FIT_STATE, "depth", 0)
+
+
+def _set_fit_depth(val: int) -> None:
+    _FIT_STATE.depth = val
+
 
 def _wrap_pandas_loader(orig_fn, fmt_name: str):
     @functools.wraps(orig_fn)
@@ -36,18 +47,29 @@ def _wrap_pandas_loader(orig_fn, fmt_name: str):
                     "columns": col_names[:50],
                     "size_bytes": file_size,
                 })
-        except Exception as e:
+        except Exception:
             # Instrumentation must NEVER break user execution
             pass
 
         return res
     return wrapper
 
+
 def _wrap_sklearn_fit(orig_fit):
     @functools.wraps(orig_fit)
     def wrapper(self, *args, **kwargs):
+        depth = _get_fit_depth()
+        _set_fit_depth(depth + 1)
         start_time = time.perf_counter()
-        res = orig_fit(self, *args, **kwargs)
+        try:
+            res = orig_fit(self, *args, **kwargs)
+        finally:
+            _set_fit_depth(depth)
+
+        # Skip internal nested .fit() calls (e.g. LabelEncoder inside RandomForestClassifier/LogisticRegression)
+        if depth > 0:
+            return res
+
         duration = round(time.perf_counter() - start_time, 3)
 
         try:
@@ -94,6 +116,7 @@ def _wrap_sklearn_fit(orig_fit):
         return res
     return wrapper
 
+
 def patch_all():
     global _IS_INSTRUMENTED
     if _IS_INSTRUMENTED:
@@ -119,7 +142,7 @@ def patch_all():
     # 2. Instrument Scikit-learn via Estimator Registry
     try:
         from sklearn.utils import all_estimators
-        for name, cls in all_estimators():
+        for name, cls in all_estimators(type_filter=["classifier", "regressor", "cluster"]):
             if hasattr(cls, "fit") and callable(getattr(cls, "fit")):
                 key = f"sklearn.{name}.fit"
                 if key not in _ORIGINAL_FUNCS:
@@ -129,6 +152,7 @@ def patch_all():
         pass
 
     _IS_INSTRUMENTED = True
+
 
 def unpatch_all():
     global _IS_INSTRUMENTED

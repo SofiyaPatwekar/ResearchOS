@@ -1,6 +1,21 @@
 import threading
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from datetime import datetime
+
+
+def _normalize_metric_value(key: str, val: Any) -> Any:
+    """Convert 0-1 percentage metrics (accuracy/precision/recall/f1) to 0-100 scale."""
+    if not isinstance(val, (int, float)):
+        return val
+    if key in ("accuracy", "precision", "recall", "f1"):
+        num = float(val)
+        if 0.0 <= num <= 1.0:
+            return round(num * 100.0, 2)
+        return round(num, 2)
+    if key == "loss":
+        return round(float(val), 4)
+    return val
+
 
 class SessionBuffer:
     """
@@ -47,6 +62,26 @@ class SessionBuffer:
                 return
             event["timestamp"] = datetime.utcnow().isoformat()
             self.experiments.append(event)
+
+    def log_metrics(self, metrics: Dict[str, Any], model_name: Optional[str] = None) -> bool:
+        """Attach evaluation metrics to the matching (or latest) tracked experiment."""
+        with self._lock:
+            if not self.experiments:
+                return False
+            target = None
+            if model_name:
+                for exp in reversed(self.experiments):
+                    if exp.get("model_name") == model_name:
+                        target = exp
+                        break
+            if target is None:
+                target = self.experiments[-1]
+
+            for k, v in metrics.items():
+                if v is None:
+                    continue
+                target[k] = _normalize_metric_value(k, v)
+            return True
 
     def add_preprocessing_event(self, event: Dict[str, Any]):
         with self._lock:
