@@ -3,7 +3,9 @@ from fastapi.responses import FileResponse
 from typing import Optional, List, Dict, Any
 import json
 from core.auth import get_current_user
-from core.database import db_get, db_get_one, db_post, db_patch, log_activity
+import shutil
+from core.config import DATASETS_STORAGE_DIR
+from core.database import db_get, db_get_one, db_post, db_patch, db_delete, log_activity
 from dataset_versioning.hasher import compute_file_sha256
 from dataset_versioning.profiler import load_dataframe, profile_dataset
 from dataset_versioning.storage import save_dataset_file, get_dataset_file_path
@@ -426,3 +428,38 @@ async def download_dataset_endpoint(
     ver_tag = ver.get("version", "V1")
     filename = f"{clean_name}_{ver_tag}{file_path.suffix}"
     return FileResponse(path=file_path, filename=filename, media_type="application/octet-stream")
+
+
+@router.delete("/{dataset_id}")
+async def delete_dataset_endpoint(dataset_id: str, user: dict = Depends(get_current_user)):
+    token = user["_token"]
+    user_id = user["id"]
+
+    ds = await db_get_one("datasets", token, {"id": f"eq.{dataset_id}", "user_id": f"eq.{user_id}"})
+    if not ds:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+
+    # Clean up local cached version files
+    ds_cache_dir = DATASETS_STORAGE_DIR / dataset_id
+    if ds_cache_dir.exists():
+        shutil.rmtree(ds_cache_dir, ignore_errors=True)
+
+    # Clean up associated lineage nodes/edges if present
+    ds_node_id = f"node-ds-{dataset_id[:8]}"
+    await db_delete("lineage_edges", token, {"from_node": f"eq.{ds_node_id}", "user_id": f"eq.{user_id}"})
+    await db_delete("lineage_nodes", token, {"node_id": f"eq.{ds_node_id}", "user_id": f"eq.{user_id}"})
+
+    deleted = await db_delete("datasets", token, {
+        "id": f"eq.{dataset_id}",
+        "user_id": f"eq.{user_id}",
+    })
+    if not deleted:
+        raise HTTPException(status_code=500, detail="Failed to delete dataset")
+
+    await log_activity(
+        token, user_id,
+        f"Deleted dataset {ds.get('name', dataset_id[:8])}",
+        icon="ds",
+        activity_type="dataset",
+    )
+    return {"status": "deleted", "id": dataset_id}

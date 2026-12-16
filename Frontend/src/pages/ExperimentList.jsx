@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
-import { fetchExperiments } from '../lib/api';
+import { fetchExperiments, deleteExperiment } from '../lib/api';
+import ConfirmModal from '../components/ConfirmModal';
 import './ExperimentList.css';
 
 function MetricCell({ val }) {
@@ -22,7 +23,7 @@ function parseExecSeconds(timeStr) {
   return total || Infinity;
 }
 
-function ExperimentRow({ exp, onSelect, onViewDataset }) {
+function ExperimentRow({ exp, onSelect, onViewDataset, onDelete }) {
   const name = exp.name || 'Untitled Experiment';
   const model = exp.model || 'Unknown Model';
   const modelFamily = exp.model_family || exp.modelFamily || 'Transformer';
@@ -41,21 +42,22 @@ function ExperimentRow({ exp, onSelect, onViewDataset }) {
       onClick={onSelect}
       className="experiment-list-row"
     >
-      <div style={{ minWidth: 0 }}>
-        <p className="experiment-list-cell-name">{name}</p>
+      <div style={{ minWidth: 0, overflow: 'hidden' }}>
+        <p className="experiment-list-cell-name" title={name}>{name}</p>
         <p className="experiment-list-cell-sub">{exp.id ? exp.id.slice(0, 8) : ''} · {exp.project_name || exp.project || 'Standalone'}</p>
       </div>
-      <div style={{ minWidth: 0 }}>
-        <p className="experiment-list-cell-primary">{model}</p>
+      <div style={{ minWidth: 0, overflow: 'hidden' }}>
+        <p className="experiment-list-cell-primary" title={model}>{model}</p>
         <p className="experiment-list-cell-sub">{modelFamily}</p>
       </div>
-      <div style={{ minWidth: 0 }}>
+      <div style={{ minWidth: 0, overflow: 'hidden' }}>
         <button
           onClick={e => {
             e.stopPropagation();
             const dsId = exp.dataset_id || exp.datasetId;
             if (dsId) onViewDataset?.(dsId);
           }}
+          title={datasetName}
           className="experiment-list-ds-btn"
         >
           {datasetName}
@@ -72,6 +74,23 @@ function ExperimentRow({ exp, onSelect, onViewDataset }) {
         {status}
       </span>
       <span className="experiment-list-cell-date">{dateStr}</span>
+      <button
+        type="button"
+        title="Delete experiment"
+        aria-label={`Delete ${name}`}
+        onClick={e => {
+          e.stopPropagation();
+          onDelete?.(exp);
+        }}
+        className="experiment-list-delete-btn"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+          <polyline points="3 6 5 6 21 6" />
+          <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+          <path d="M10 11v6M14 11v6" />
+          <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+        </svg>
+      </button>
     </div>
   );
 }
@@ -82,6 +101,9 @@ export default function ExperimentList({ onSelect, onNew, onViewDataset }) {
   const [statusFilter, setStatusFilter] = useState('all');
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState('date');
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   useEffect(() => {
     let mounted = true;
@@ -100,6 +122,21 @@ export default function ExperimentList({ onSelect, onNew, onViewDataset }) {
       clearInterval(interval);
     };
   }, []);
+
+  async function confirmDelete() {
+    if (!deleteTarget?.id || deleting) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await deleteExperiment(deleteTarget.id);
+      setExperiments(prev => prev.filter(item => item.id !== deleteTarget.id));
+      setDeleteTarget(null);
+    } catch (err) {
+      setDeleteError(err.message || 'Failed to delete experiment.');
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   const searchLower = search.toLowerCase();
   const filtered = experiments
@@ -187,8 +224,8 @@ export default function ExperimentList({ onSelect, onNew, onViewDataset }) {
       {/* Table */}
       <div className="experiment-list-table-card card-shadow">
         <div className="experiment-list-table-header">
-          {['Experiment', 'Model', 'Dataset · Version', 'Accuracy', 'Precision', 'Recall', 'F1', 'Exec Time', 'Status', 'Date'].map(h => (
-            <p key={h} className="experiment-list-th">{h}</p>
+          {['Experiment', 'Model', 'Dataset · Version', 'Accuracy', 'Precision', 'Recall', 'F1', 'Exec Time', 'Status', 'Date', ''].map((h, i) => (
+            <p key={i} className="experiment-list-th">{h}</p>
           ))}
         </div>
         <div className="experiment-list-table-body">
@@ -203,10 +240,30 @@ export default function ExperimentList({ onSelect, onNew, onViewDataset }) {
               </button>
             </div>
           ) : (
-            filtered.map(exp => <ExperimentRow key={exp.id} exp={exp} onSelect={() => onSelect(exp.id)} onViewDataset={onViewDataset} />)
+            filtered.map(exp => (
+              <ExperimentRow
+                key={exp.id}
+                exp={exp}
+                onSelect={() => onSelect(exp.id)}
+                onViewDataset={onViewDataset}
+                onDelete={(target) => { setDeleteError(''); setDeleteTarget(target); }}
+              />
+            ))
           )}
         </div>
       </div>
+
+      <ConfirmModal
+        open={!!deleteTarget}
+        title="Delete Experiment"
+        itemName={deleteTarget?.name || deleteTarget?.id?.slice(0, 8)}
+        message="This will permanently remove the experiment run, its metrics, and any linked lineage nodes. This action cannot be undone."
+        confirmLabel="Delete Experiment"
+        loading={deleting}
+        error={deleteError}
+        onConfirm={confirmDelete}
+        onCancel={() => !deleting && setDeleteTarget(null)}
+      />
     </div>
   );
 }

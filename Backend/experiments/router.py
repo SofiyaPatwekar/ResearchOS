@@ -3,7 +3,7 @@ from pydantic import BaseModel
 from typing import Optional, List, Dict, Any
 from datetime import datetime
 from core.auth import get_current_user
-from core.database import db_get, db_get_one, db_post, db_patch, log_activity
+from core.database import db_get, db_get_one, db_post, db_patch, db_delete, log_activity
 
 router = APIRouter(prefix="/api/experiments", tags=["Experiments"])
 
@@ -214,3 +214,35 @@ async def get_experiment(experiment_id: str, user: dict = Depends(get_current_us
         raise HTTPException(status_code=404, detail="Experiment not found")
     enriched = await enrich_experiments(token, user_id, [exp])
     return enriched[0]
+
+
+@router.delete("/{experiment_id}")
+async def delete_experiment(experiment_id: str, user: dict = Depends(get_current_user)):
+    token = user["_token"]
+    user_id = user["id"]
+
+    existing = await db_get_one("experiments", token, {
+        "id": f"eq.{experiment_id}",
+        "user_id": f"eq.{user_id}",
+    })
+    if not existing:
+        raise HTTPException(status_code=404, detail="Experiment not found")
+
+    exp_node_id = f"node-exp-{experiment_id[:8]}"
+    await db_delete("lineage_edges", token, {"to_node": f"eq.{exp_node_id}", "user_id": f"eq.{user_id}"})
+    await db_delete("lineage_nodes", token, {"node_id": f"eq.{exp_node_id}", "user_id": f"eq.{user_id}"})
+
+    deleted = await db_delete("experiments", token, {
+        "id": f"eq.{experiment_id}",
+        "user_id": f"eq.{user_id}",
+    })
+    if not deleted:
+        raise HTTPException(status_code=500, detail="Failed to delete experiment")
+
+    await log_activity(
+        token, user_id,
+        f"Deleted experiment {existing.get('name', experiment_id[:8])}",
+        icon="exp",
+        activity_type="experiment",
+    )
+    return {"status": "deleted", "id": experiment_id}

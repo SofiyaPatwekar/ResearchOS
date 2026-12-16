@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
-import { fetchExperiment, createExperiment, updateExperiment } from '../lib/api';
+import { fetchExperiment, createExperiment, updateExperiment, deleteExperiment } from '../lib/api';
+import ConfirmModal from '../components/ConfirmModal';
 import './ExperimentDetail.css';
 
 function mapExperimentFromApi(data) {
@@ -59,6 +60,9 @@ export default function ExperimentDetail({ experimentId, onBack, onViewDataset, 
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState('overview');
   const [cloning, setCloning] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const [showLogMetrics, setShowLogMetrics] = useState(false);
   const [savingMetrics, setSavingMetrics] = useState(false);
   const [actionError, setActionError] = useState('');
@@ -96,6 +100,20 @@ export default function ExperimentDetail({ experimentId, onBack, onViewDataset, 
     });
     return () => { mounted = false; };
   }, [experimentId]);
+
+  async function handleDelete() {
+    if (!exp || deleting) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await deleteExperiment(exp.id);
+      setShowDeleteModal(false);
+      onBack();
+    } catch (err) {
+      setDeleteError(err.message || 'Failed to delete experiment.');
+      setDeleting(false);
+    }
+  }
 
   async function handleClone() {
     if (!exp || cloning) return;
@@ -223,6 +241,14 @@ export default function ExperimentDetail({ experimentId, onBack, onViewDataset, 
             <svg width="13" height="13" fill="none" viewBox="0 0 13 13"><path d="M2 7l4.5-4.5 4.5 4.5M6.5 2.5V11" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/></svg>
             {cloning ? 'Cloning…' : 'Clone & Rerun'}
           </button>
+          <button
+            onClick={() => { setDeleteError(''); setShowDeleteModal(true); }}
+            disabled={deleting}
+            className="exp-detail-action-btn"
+            style={{ color: '#DC2626', borderColor: '#FECACA', background: '#FEF2F2' }}
+          >
+            Delete
+          </button>
         </div>
       </div>
 
@@ -318,6 +344,18 @@ export default function ExperimentDetail({ experimentId, onBack, onViewDataset, 
       {tab === 'training' && <TrainingTab exp={exp} />}
       {tab === 'confusion' && <ConfusionTab exp={exp} />}
       {tab === 'roc' && <RocTab exp={exp} />}
+
+      <ConfirmModal
+        open={showDeleteModal}
+        title="Delete Experiment"
+        itemName={exp.name}
+        message="This will permanently remove the experiment run, its metrics, and any linked lineage nodes. This action cannot be undone."
+        confirmLabel="Delete Experiment"
+        loading={deleting}
+        error={deleteError}
+        onConfirm={handleDelete}
+        onCancel={() => !deleting && setShowDeleteModal(false)}
+      />
     </div>
   );
 }

@@ -59,7 +59,7 @@ async function apiMutateStrict(endpoint, method, payload, fallbackMsg) {
     const res = await fetch(`${API_BASE_URL}${endpoint}`, {
         method,
         headers,
-        body: JSON.stringify(payload),
+        ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
     });
     if (!res.ok) {
         throw new Error(await parseApiError(res, fallbackMsg));
@@ -120,6 +120,14 @@ export async function createExperiment(payload) {
 
 export async function updateExperiment(id, payload) {
     return await apiMutateStrict(`/api/experiments/${id}`, 'PATCH', payload, 'Failed to update experiment');
+}
+
+export async function deleteExperiment(id) {
+    return await apiMutateStrict(`/api/experiments/${id}`, 'DELETE', undefined, 'Failed to delete experiment');
+}
+
+export async function deleteDataset(id) {
+    return await apiMutateStrict(`/api/datasets/${id}`, 'DELETE', undefined, 'Failed to delete dataset');
 }
 
 export async function fetchLineage() {

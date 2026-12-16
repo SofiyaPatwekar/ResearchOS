@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
-import { fetchDataset, uploadNewVersion } from '../lib/api';
+import { fetchDataset, uploadNewVersion, deleteDataset } from '../lib/api';
+import ConfirmModal from '../components/ConfirmModal';
 import { supabase } from '../lib/supabaseClient';
 import './DatasetDetail.css';
 
@@ -158,6 +159,9 @@ export default function DatasetDetail({ datasetId, onBack, onCompare }) {
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState('overview');
   const [restoreMsg, setRestoreMsg] = useState('');
+  const [deleting, setDeleting] = useState(false);
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   // Modal State for New Version
   const [showModal, setShowModal] = useState(false);
@@ -294,6 +298,20 @@ export default function DatasetDetail({ datasetId, onBack, onCompare }) {
     }
   }
 
+  async function handleDeleteDataset() {
+    if (!ds || deleting) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await deleteDataset(datasetId);
+      setShowDeleteModal(false);
+      onBack();
+    } catch (err) {
+      setDeleteError(err.message || 'Failed to delete dataset.');
+      setDeleting(false);
+    }
+  }
+
   function handleRestore(version) {
     setRestoreMsg(`Version ${version} restored as active.`);
     setTimeout(() => setRestoreMsg(''), 3000);
@@ -386,6 +404,14 @@ export default function DatasetDetail({ datasetId, onBack, onCompare }) {
           <button onClick={openUploadModal} className="datasetdetail-btn-primary">
             <svg width="14" height="14" fill="none" viewBox="0 0 14 14"><path d="M7 1v12M1 7h12" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg>
             New Version
+          </button>
+          <button
+            onClick={() => { setDeleteError(''); setShowDeleteModal(true); }}
+            disabled={deleting}
+            className="datasetdetail-btn-outline"
+            style={{ color: '#DC2626', borderColor: '#FECACA', backgroundColor: '#FEF2F2' }}
+          >
+            Delete
           </button>
         </div>
       </div>
@@ -795,6 +821,18 @@ export default function DatasetDetail({ datasetId, onBack, onCompare }) {
           </div>
         </div>
       )}
+
+      <ConfirmModal
+        open={showDeleteModal}
+        title="Delete Dataset"
+        itemName={ds.name}
+        message="This will permanently delete the dataset, all of its version snapshots, cached files, and linked lineage nodes. This action cannot be undone."
+        confirmLabel="Delete Dataset"
+        loading={deleting}
+        error={deleteError}
+        onConfirm={handleDeleteDataset}
+        onCancel={() => !deleting && setShowDeleteModal(false)}
+      />
     </div>
   );
 }

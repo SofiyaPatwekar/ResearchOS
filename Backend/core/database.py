@@ -72,6 +72,19 @@ async def db_patch(table: str, token: str, params: Dict[str, Any], data: Dict[st
     return None
 
 
+async def db_delete(table: str, token: str, params: Dict[str, Any]) -> bool:
+    client = _get_client()
+    resp = await client.delete(
+        f"{SUPABASE_URL}/rest/v1/{table}",
+        headers=get_db_headers(token),
+        params=params,
+    )
+    if resp.status_code in (200, 204):
+        return True
+    print(f"[Supabase DB Error] DELETE {table} -> status {resp.status_code}: {resp.text}")
+    return False
+
+
 async def log_activity(token: str, user_id: str, text: str, icon: str = "exp", activity_type: str = "general"):
     await db_post(
         "activities",
