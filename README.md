@@ -190,17 +190,46 @@ If MinIO is not running, the system automatically falls back to Supabase Cloud S
 
 ### How to Use the Python Tracking SDK
 
-1. Open your ResearchOS dashboard and sign in
-2. Go to **Settings** → **Tracking Preferences**
+#### 1. Install the SDK Package
+Activate your Python environment (either your own ML environment or `Backend/venv`) from the **repository root** and install `researchos` in editable mode:
+
+```bash
+# Windows (using Backend venv)
+Backend\venv\Scripts\activate
+pip install -e .
+
+# macOS / Linux
+source Backend/venv/bin/activate
+pip install -e .
+```
+
+Optional extras (if installing into a fresh ML environment):
+```bash
+pip install -e ".[ml,notebook]"   # pandas, numpy, scikit-learn, ipython
+pip install -e ".[dl]"            # PyTorch support
+```
+
+> **Note:** If you are installing offline and `pip` complains about `bdist_wheel` / missing `wheel`, ensure `wheel` is installed (`pip install wheel`) and run `pip install --no-build-isolation --no-deps -e .` (do **not** pass `--no-use-pep517` when `pyproject.toml` defines `[build-system]`).
+
+#### 2. Generate & Configure Your SDK API Key
+1. Open your ResearchOS dashboard (`http://localhost:8443`) and sign in
+2. Go to **Settings** → **Tracking Preferences** → **Python SDK Authentication & API Keys**
 3. Click **"+ Generate SDK Key"** and copy your scoped, revocable `ros_live_...` token
-4. Install the SDK from the repo root: `pip install -e .`
-5. Configure credentials via CLI (`researchos login --token ros_live_... --api-url http://localhost:8000`) or pass `token=` in code:
+4. Save your credentials locally and verify connectivity:
+   ```bash
+   researchos login --token "ros_live_YOUR_KEY" --api-url "http://localhost:8000"
+   researchos doctor
+   ```
+   *(You can also pass `token=` directly to `ros.init(...)` or set `RESEARCHOS_TOKEN` and `RESEARCHOS_API_URL` environment variables.)*
+
+#### 3. Track Experiments & Datasets Automatically
+Once configured, run your normal Python ML script or notebook:
 
 ```python
 import researchos as ros
 
-# Initialize with your scoped SDK key (auto-resolves named projects to UUIDs)
-ros.init(project="My Research Project", token="YOUR_SDK_KEY")
+# Initialize with your scoped SDK key (or omit token= after `researchos login`)
+ros.init(project="My Research Project")
 
 # Normal data science code — automatically captured!
 import pandas as pd
@@ -222,10 +251,13 @@ f1_score(y_test, preds)
 ros.stop(interactive=True)
 ```
 
-6. **Explicit Scoping & Deep Learning:** Use `with ros.experiment("run-name"):`, `ros.log_metric()`, `ros.log_params()`, `ros.log_dataset()`, `ros.log_epoch()`, and `ros.watch(model)` for custom PyTorch loops.
-7. **Privacy, Consented File Uploads & Offline Resilience:** Raw dataset files are never uploaded unless explicitly opted in (`ConsentConfig(upload_dataset_file=True)` or toggling option `1` in `ros.stop(interactive=True)`). Confirmed batches that fail due to network downtime are queued in `~/.researchos/queue/` and replayed with `researchos flush` (or `ros.flush_pending()`).
-8. **Jupyter Notebooks & CLI:** Load `%load_ext researchos.notebook` and use `%researchos start|status|stop|sync` in Jupyter/Colab, or use `researchos status` / `researchos doctor` from the terminal.
-9. Go to **Tracking SDK** on the dashboard to switch between captured sessions, inspect datasets/preprocessing/experiments/models, update consent, or discard sessions.
+#### 4. Additional SDK Capabilities & End-to-End Verification
+* **Quick End-to-End Test Script:** Run `python test_datasets/run_realworld_experiment.py` (with Backend and Frontend running) to verify automatic dataset fingerprinting, model training, metrics capture, and lineage syncing.
+* **Explicit Scoping & Deep Learning:** Use `with ros.experiment("run-name"):`, `ros.log_metric()`, `ros.log_params()`, `ros.log_dataset()`, `ros.log_epoch()`, and `ros.watch(model)` for custom PyTorch loops.
+* **Privacy & Consented File Uploads:** Raw dataset files are never uploaded unless explicitly opted in (`ConsentConfig(upload_dataset_file=True)` or toggling option `1` in `ros.stop(interactive=True)`).
+* **Offline Retry Queue:** Confirmed batches that fail when the backend is unreachable are saved in `~/.researchos/queue/`. Check status with `researchos status` and replay with `researchos flush` (or `ros.flush_pending()`).
+* **Jupyter Notebooks:** Load `%load_ext researchos.notebook` and use `%researchos start|status|stop|sync` inside Jupyter or Google Colab.
+* **Dashboard Inspection:** Open **Tracking SDK** on the web dashboard to switch between sessions, inspect datasets/preprocessing/experiments/models, update consent, or discard sessions. Keys can be revoked anytime from **Settings**.
 
 ---
 
