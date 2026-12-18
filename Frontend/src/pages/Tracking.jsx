@@ -1,5 +1,12 @@
-import { useState, useEffect } from 'react';
-import { fetchTracking, syncTrackingBatch, toggleTrackingSession } from '../lib/api';
+import { useState, useEffect, useCallback } from 'react';
+import {
+  fetchTracking,
+  fetchSettings,
+  syncTrackingBatch,
+  toggleTrackingSession,
+  updateTrackingSession,
+  deleteTrackingSession,
+} from '../lib/api';
 import './Tracking.css';
 
 const TRACKED_EVENT_ICONS = [
@@ -9,18 +16,11 @@ const TRACKED_EVENT_ICONS = [
   <svg key="3" width="16" height="16" fill="none" viewBox="0 0 16 16"><path d="M3 8h2l2-5 2 10 2-6 1 3h1" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"/></svg>,
 ];
 
-const TRACKED_EVENTS = [
-  { label: 'Dataset loading', iconIdx: 0, desc: 'File paths, version IDs, row/column counts', active: true },
-  { label: 'Model training', iconIdx: 1, desc: 'Hyperparameters, epoch metrics, loss curves', active: true },
-  { label: 'Experiment metadata', iconIdx: 2, desc: 'Run IDs, timestamps, framework versions', active: true },
-  { label: 'Preprocessing steps', iconIdx: 3, desc: 'Transform type, tool used, duration', active: false },
-];
-
 const INITIAL_CONSENT = [
-  { id: 'datasets', label: 'Upload Dataset File', detail: 'Raw data files (Requires explicit consent)', checked: false, required: false },
-  { id: 'metadata', label: 'Log Experiment Metadata', detail: 'Run config, hyperparams, epoch metrics — no raw data', checked: true, required: true },
-  { id: 'lineage', label: 'Sync Lineage Graph', detail: 'Node/edge structure of your pipeline', checked: true, required: false },
-  { id: 'versions', label: 'Log Dataset Version Hashes', detail: 'MD5/SHA256 hashes for reproducibility', checked: true, required: false },
+  { id: 'datasets', key: 'upload_dataset_file', label: 'Upload Dataset File', detail: 'Raw data files (Requires explicit consent)', checked: false, required: false },
+  { id: 'metadata', key: 'log_metadata', label: 'Log Experiment Metadata', detail: 'Run config, hyperparams, epoch metrics — no raw data', checked: true, required: true },
+  { id: 'lineage', key: 'sync_lineage', label: 'Sync Lineage Graph', detail: 'Node/edge structure of your pipeline', checked: true, required: false },
+  { id: 'versions', key: 'log_version_hashes', label: 'Log Dataset Version Hashes', detail: 'SHA-256 fingerprints for reproducibility', checked: true, required: false },
 ];
 
 function StatusDot({ active }) {
@@ -33,87 +33,180 @@ export default function Tracking() {
   const [consent, setConsent] = useState(INITIAL_CONSENT);
   const [syncing, setSyncing] = useState(false);
   const [synced, setSynced] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
   const [tracking, setTracking] = useState(true);
-  const [session, setSession] = useState(null);
+  const [sessions, setSessions] = useState([]);
+  const [selectedToken, setSelectedToken] = useState('');
+  const [trackPrefs, setTrackPrefs] = useState({
+    autoTrack: true,
+    trackDatasets: true,
+    trackModels: true,
+    trackMetadata: true,
+    trackPreprocessing: true,
+  });
   const [loading, setLoading] = useState(true);
 
-  async function loadSession() {
+  const activeSession = sessions.find(s => s.session_token === selectedToken) || sessions[0] || null;
+
+  const applySessionConsent = useCallback((sess) => {
+    if (!sess?.consent || Object.keys(sess.consent).length === 0) return;
+    setConsent(prev =>
+      prev.map(c => ({
+        ...c,
+        checked: c.required ? true : Boolean(sess.consent[c.key] ?? c.checked),
+      }))
+    );
+  }, []);
+
+  const loadSessions = useCallback(async () => {
     try {
-      const sessions = await fetchTracking();
-      if (sessions && sessions.length > 0) {
-        setSession(sessions[0]);
-        if (sessions[0].status === 'paused') {
-          setTracking(false);
+      const [sessList, settingsData] = await Promise.all([
+        fetchTracking(),
+        fetchSettings(),
+      ]);
+
+      if (settingsData?.tracking) {
+        setTrackPrefs(prev => ({ ...prev, ...settingsData.tracking }));
+      }
+
+      if (Array.isArray(sessList)) {
+        setSessions(sessList);
+        if (sessList.length > 0) {
+          const target = sessList.find(s => s.session_token === selectedToken) || sessList[0];
+          if (!selectedToken && target?.session_token) {
+            setSelectedToken(target.session_token);
+            applySessionConsent(target);
+          }
+          setTracking(target.status !== 'paused' && target.status !== 'closed' && target.status !== 'discarded');
         }
       }
     } catch (err) {
-      console.error('Failed to load tracking session', err);
+      console.error('Failed to load tracking sessions', err);
     } finally {
       setLoading(false);
     }
-  }
+  }, [selectedToken, applySessionConsent]);
 
   useEffect(() => {
-    loadSession();
-
-    // Live auto-polling every 3.5s to display events sent by Python SDK in real time
-    const interval = setInterval(() => {
-      loadSession();
-    }, 3500);
-
+    loadSessions();
+    const interval = setInterval(loadSessions, 3500);
     return () => clearInterval(interval);
-  }, []);
+  }, [loadSessions]);
+
+  function handleSelectSession(tokenVal) {
+    setSelectedToken(tokenVal);
+    const chosen = sessions.find(s => s.session_token === tokenVal);
+    if (chosen) {
+      setTracking(chosen.status !== 'paused' && chosen.status !== 'closed' && chosen.status !== 'discarded');
+      applySessionConsent(chosen);
+    }
+  }
 
   function toggle(id) {
-    setConsent(prev => prev.map(c => c.id === id && !c.required ? { ...c, checked: !c.checked } : c));
+    setConsent(prev => prev.map(c => (c.id === id && !c.required ? { ...c, checked: !c.checked } : c)));
   }
 
   async function handleToggleStatus() {
     const nextState = !tracking;
     setTracking(nextState);
-    if (session?.session_token) {
-      try {
-        await toggleTrackingSession(session.session_token, nextState ? 'active' : 'paused');
-      } catch (e) {
-        console.warn('Could not toggle session status', e);
+    if (activeSession?.session_token) {
+      const res = await toggleTrackingSession(activeSession.session_token, nextState ? 'active' : 'paused');
+      if (!res) {
+        setErrorMsg('Could not update session status on backend.');
+      } else {
+        setErrorMsg('');
       }
     }
   }
 
   async function handleSync() {
     setSyncing(true);
+    setErrorMsg('');
     try {
       const consentObj = {
-        upload_dataset_file: consent.find(c => c.id === 'datasets')?.checked || false,
-        log_metadata: consent.find(c => c.id === 'metadata')?.checked || true,
-        sync_lineage: consent.find(c => c.id === 'lineage')?.checked || true,
-        log_version_hashes: consent.find(c => c.id === 'versions')?.checked || true,
+        upload_dataset_file: Boolean(consent.find(c => c.id === 'datasets')?.checked),
+        log_metadata: Boolean(consent.find(c => c.id === 'metadata')?.checked ?? true),
+        sync_lineage: Boolean(consent.find(c => c.id === 'lineage')?.checked ?? true),
+        log_version_hashes: Boolean(consent.find(c => c.id === 'versions')?.checked ?? true),
       };
 
-      await syncTrackingBatch({
-        session_id: session?.session_token || `ros-sdk-web-${Date.now().toString().slice(-6)}`,
-        consent: consentObj,
-        datasets: [],
-        experiments: [],
-      });
+      let res;
+      if (activeSession?.session_token) {
+        res = await updateTrackingSession(activeSession.session_token, {
+          status: tracking ? 'active' : 'paused',
+          consent: consentObj,
+        });
+      } else {
+        res = await syncTrackingBatch({
+          session_id: `ros-sdk-web-${Date.now().toString().slice(-6)}`,
+          consent: consentObj,
+          datasets: [],
+          experiments: [],
+        });
+      }
 
-      await loadSession();
+      if (!res) {
+        setErrorMsg('Failed to sync consent preferences with backend.');
+        return;
+      }
+
+      await loadSessions();
       setSynced(true);
       setTimeout(() => setSynced(false), 4000);
     } catch (err) {
       console.error('Failed to sync tracking batch', err);
+      setErrorMsg('Failed to sync tracking session.');
     } finally {
       setSyncing(false);
     }
   }
 
-  function handleCancel() {
-    setConsent(INITIAL_CONSENT);
+  async function handleDiscardSession() {
+    if (!activeSession?.session_token) {
+      setConsent(INITIAL_CONSENT);
+      return;
+    }
+    const ok = await deleteTrackingSession(activeSession.session_token);
+    if (ok) {
+      setSelectedToken('');
+      await loadSessions();
+    } else {
+      setErrorMsg('Could not discard session.');
+    }
   }
 
-  const datasetsTouched = session?.logs?.filter(l => l.type === 'dataset') || [];
-  const experimentsRun = session?.logs?.filter(l => l.type === 'experiment') || [];
-  const modelsTrained = session?.logs?.filter(l => l.type === 'model') || [];
+  const trackedEvents = [
+    {
+      label: 'Dataset loading',
+      iconIdx: 0,
+      desc: 'File paths, SHA-256 fingerprints, row/column counts',
+      active: trackPrefs.autoTrack && trackPrefs.trackDatasets,
+    },
+    {
+      label: 'Model training',
+      iconIdx: 1,
+      desc: 'Hyperparameters, epoch curves, evaluation scores',
+      active: trackPrefs.autoTrack && trackPrefs.trackModels,
+    },
+    {
+      label: 'Experiment metadata',
+      iconIdx: 2,
+      desc: 'Run IDs, git commit, Python & framework versions',
+      active: trackPrefs.autoTrack && trackPrefs.trackMetadata,
+    },
+    {
+      label: 'Preprocessing steps',
+      iconIdx: 3,
+      desc: 'Scalers, encoders, splits, transform durations',
+      active: trackPrefs.autoTrack && trackPrefs.trackPreprocessing,
+    },
+  ];
+
+  const logs = activeSession?.logs || [];
+  const datasetsTouched = logs.filter(l => l.type === 'dataset');
+  const preprocessingSteps = logs.filter(l => l.type === 'preprocessing');
+  const experimentsRun = logs.filter(l => l.type === 'experiment');
+  const modelsTrained = logs.filter(l => l.type === 'model');
 
   return (
     <div className="tracking-container">
@@ -124,33 +217,50 @@ export default function Tracking() {
           <p className="tracking-subtitle">Monitor data lineage, experiments, and model training in real time</p>
         </div>
         <div className="tracking-header-actions">
+          {sessions.length > 0 && (
+            <select
+              value={activeSession?.session_token || ''}
+              onChange={e => handleSelectSession(e.target.value)}
+              aria-label="Select tracking session"
+              className="tracking-btn-pause"
+              style={{ maxWidth: '220px' }}
+            >
+              {sessions.map(s => (
+                <option key={s.session_token} value={s.session_token}>
+                  {s.session_token} ({s.events_count || 0} events)
+                </option>
+              ))}
+            </select>
+          )}
           <div className={`tracking-status-badge ${tracking ? 'active' : 'paused'}`}>
             <StatusDot active={tracking} />
             Tracking {tracking ? 'Active' : 'Paused'}
           </div>
-          <button
-            onClick={handleToggleStatus}
-            className="tracking-btn-pause"
-          >
+          <button onClick={handleToggleStatus} className="tracking-btn-pause">
             {tracking ? 'Pause' : 'Resume'}
           </button>
         </div>
       </div>
 
+      {errorMsg && (
+        <div style={{ padding: '10px 14px', background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '10px', fontSize: '12.5px', color: '#B91C1C' }}>
+          {errorMsg}
+        </div>
+      )}
+
       <div className="tracking-grid">
         {/* Left column: status + session */}
         <div className="tracking-col-main">
-
           {/* Tracking Status card */}
           <div className="tracking-card card-shadow">
             <div className="tracking-card-header">
               <h2 className="tracking-card-title">Tracking Status</h2>
               <span className="tracking-session-id">
-                {session?.session_token || session?.id || (loading ? 'Loading…' : 'ros-sdk-standby')}
+                {activeSession?.session_token || (loading ? 'Loading…' : 'ros-sdk-standby')}
               </span>
             </div>
             <div className="tracking-events-grid">
-              {TRACKED_EVENTS.map(ev => (
+              {trackedEvents.map(ev => (
                 <div key={ev.label} className={`tracking-event-item ${ev.active ? 'active' : 'inactive'}`}>
                   <span className={`tracking-event-icon ${ev.active ? 'active' : 'inactive'}`}>
                     {TRACKED_EVENT_ICONS[ev.iconIdx]}
@@ -173,10 +283,10 @@ export default function Tracking() {
               <h2 className="tracking-card-title">Session Summary</h2>
               <div className="tracking-session-meta">
                 <span className="tracking-session-time">
-                  {session?.created_at ? new Date(session.created_at).toLocaleString() : 'Standby · Ready to track'}
+                  {activeSession?.created_at ? new Date(activeSession.created_at).toLocaleString() : 'Standby · Ready to track'}
                 </span>
                 <span style={{ margin: '0 6px' }}>·</span>
-                {session?.status || 'Live'}
+                {activeSession?.status || 'Standby'}
               </div>
             </div>
 
@@ -195,7 +305,7 @@ export default function Tracking() {
                         </svg>
                       </span>
                       <div className="tracking-item-content">
-                        <span className="tracking-item-name">{d.name || d.label}</span>
+                        <span className="tracking-item-name">{d.name || d.title}</span>
                         <span className="tracking-item-version">{d.version || 'V1'}</span>
                       </div>
                       <span className="tracking-item-action">{d.action || 'loaded'}</span>
@@ -209,6 +319,26 @@ export default function Tracking() {
                 )}
               </div>
             </div>
+
+            {/* Preprocessing steps */}
+            {preprocessingSteps.length > 0 && (
+              <div className="tracking-section-group">
+                <h3 className="tracking-section-title">Preprocessing Steps</h3>
+                <div className="tracking-items-list">
+                  {preprocessingSteps.map((p, i) => (
+                    <div key={i} className="tracking-item-row">
+                      <span className="tracking-item-icon-teal">{TRACKED_EVENT_ICONS[3]}</span>
+                      <div className="tracking-item-content">
+                        <span className="tracking-item-name">{p.name || p.title}</span>
+                        <span className="tracking-item-model">{p.desc}</span>
+                      </div>
+                      <span className="tracking-item-action">{p.action || 'transformed'}</span>
+                      <span className="tracking-item-timestamp">{p.time || 'just now'}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {/* Experiments run */}
             <div className="tracking-section-group">
@@ -224,10 +354,10 @@ export default function Tracking() {
                         </svg>
                       </span>
                       <div className="tracking-item-content">
-                        <span className="tracking-item-name">{e.name || 'Experiment'}</span>
-                        <span className="tracking-item-model">{e.model || 'Transformer'}</span>
+                        <span className="tracking-item-name">{e.name || e.title || 'Experiment'}</span>
+                        <span className="tracking-item-model">{e.model || e.desc}</span>
                       </div>
-                      <span className="tracking-item-acc">{e.accuracy ? `${e.accuracy}%` : '—'}</span>
+                      <span className="tracking-item-acc">{e.accuracy != null ? `${e.accuracy}%` : '—'}</span>
                       <span className="tracking-item-status">{e.status || 'completed'}</span>
                       <span className="tracking-item-timestamp">{e.time || 'just now'}</span>
                     </div>
@@ -256,7 +386,7 @@ export default function Tracking() {
                         </svg>
                       </span>
                       <div className="tracking-item-content">
-                        <span className="tracking-item-name">{m.name}</span>
+                        <span className="tracking-item-name">{m.name || m.title}</span>
                       </div>
                       <span className="tracking-item-sub">{m.epochs ? `${m.epochs} epochs` : '—'}</span>
                       <span className="tracking-item-sub">{m.size || '—'}</span>
@@ -288,7 +418,7 @@ export default function Tracking() {
                 </svg>
               </span>
               <p className="tracking-privacy-text">
-                Dataset files are never uploaded without your confirmation.
+                Dataset files are never uploaded without your explicit consent in the SDK or here.
               </p>
             </div>
 
@@ -322,16 +452,16 @@ export default function Tracking() {
                 <svg width="14" height="14" fill="none" viewBox="0 0 14 14">
                   <path d="M2 7L5.5 10.5L12 3" stroke="#16A34A" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"/>
                 </svg>
-                Synced successfully!
+                Consent &amp; session updated!
               </div>
             )}
 
             <div className="tracking-actions">
               <button
-                onClick={handleCancel}
+                onClick={handleDiscardSession}
                 className="tracking-btn-cancel"
               >
-                Cancel
+                {activeSession ? 'Discard Session' : 'Reset'}
               </button>
               <button
                 onClick={handleSync}
@@ -357,12 +487,14 @@ export default function Tracking() {
             <pre className="tracking-code-block">
 {`import researchos as ros
 
-ros.init(project="PRJ-0042")
+ros.init(project="Cancer-Biomarkers-Study", token="ros_live_...")
 
-with ros.experiment("bert-large-v3"):
-    model.fit(X_train, y_train)
-    ros.log_metric("accuracy", 0.942)
-    ros.log_dataset("pubmed-v4")`}
+with ros.experiment("rf-baseline"):
+    df = pd.read_csv("cancer_biomarkers_v1_baseline.csv")
+    clf.fit(X_train, y_train)
+    clf.score(X_test, y_test)
+
+ros.stop(interactive=True)`}
             </pre>
           </div>
         </div>

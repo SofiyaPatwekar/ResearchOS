@@ -1,156 +1,657 @@
 import functools
+import importlib
+import os
+import sys
+import threading
 import time
+import types
 from pathlib import Path
-from typing import Dict, Any, Optional
-from tracking_plugin.sdk.buffer import buffer
-from tracking_plugin.sdk.fingerprint import compute_sha256
+from typing import Any, Dict, List, Optional, Tuple
 
-# Storage for original unpatched functions
-_ORIGINAL_FUNCS: Dict[str, Any] = {}
+from .buffer import buffer
+from .fingerprint import compute_dataframe_sha256, compute_sha256
+
+# Storage for original unpatched symbols: key -> (target_obj_or_cls, attr_name, orig_fn)
+_ORIGINAL_ATTRS: List[Tuple[Any, str, Any]] = []
+_PATCHED_KEYS: set = set()
 _IS_INSTRUMENTED = False
+_PATCH_LOCK = threading.Lock()
+_HOOK_STATE = threading.local()
 
-def _wrap_pandas_loader(orig_fn, fmt_name: str):
+_PCT_METRICS = {"accuracy", "precision", "recall", "f1"}
+
+
+def _debug_log(msg: str):
+    if os.getenv("RESEARCHOS_DEBUG", "").lower() in ("1", "true", "yes"):
+        print(f"[ResearchOS SDK Debug] {msg}")
+
+
+def _get_depth() -> int:
+    return getattr(_HOOK_STATE, "depth", 0)
+
+
+def _enter_hook() -> int:
+    depth = _get_depth() + 1
+    _HOOK_STATE.depth = depth
+    return depth
+
+
+def _exit_hook():
+    _HOOK_STATE.depth = max(0, _get_depth() - 1)
+
+
+def normalize_metric_value(metric_name: str, value: Any) -> Optional[float]:
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if metric_name in _PCT_METRICS and 0.0 <= num <= 1.0:
+        return round(num * 100.0, 2)
+    if metric_name in _PCT_METRICS:
+        return round(num, 2)
+    return round(num, 4)
+
+
+def _patch_attr(target: Any, attr: str, wrapper_fn: Any, key: str):
+    if key in _PATCHED_KEYS:
+        return
+    orig = getattr(target, attr, None)
+    if orig is None or not callable(orig):
+        return
+    wrapped = wrapper_fn(orig)
+    _ORIGINAL_ATTRS.append((target, attr, orig))
+    _PATCHED_KEYS.add(key)
+    setattr(target, attr, wrapped)
+
+    # Also rebind top-level script/notebook imports in __main__ if bound before ros.start()
+    if isinstance(target, types.ModuleType):
+        main_mod = sys.modules.get("__main__")
+        if main_mod is not None:
+            for alias_name, alias_val in list(vars(main_mod).items()):
+                if alias_val is orig:
+                    _ORIGINAL_ATTRS.append((main_mod, alias_name, orig))
+                    setattr(main_mod, alias_name, wrapped)
+
+
+def _extract_shape(obj: Any) -> Tuple[Optional[int], Optional[int]]:
+    if hasattr(obj, "shape"):
+        try:
+            shape = obj.shape
+            rows = int(shape[0]) if len(shape) > 0 else None
+            cols = int(shape[1]) if len(shape) > 1 else 1
+            return rows, cols
+        except Exception:
+            pass
+    if hasattr(obj, "__len__"):
+        try:
+            return len(obj), None
+        except Exception:
+            pass
+    return None, None
+
+
+def _extract_hyperparams(estimator: Any) -> Dict[str, Any]:
+    hyperparams: Dict[str, Any] = {}
+    if hasattr(estimator, "get_params"):
+        try:
+            raw_params = estimator.get_params(deep=False)
+            for k, v in raw_params.items():
+                if isinstance(v, (int, float, str, bool)) or v is None:
+                    hyperparams[k] = v
+                else:
+                    hyperparams[k] = str(v)
+        except Exception:
+            pass
+    return hyperparams
+
+
+# ── Data Loader Wrappers ─────────────────────────────────────────────────────
+
+def _wrap_tabular_loader(fmt_name: str, source_kw: str = "filepath_or_buffer"):
+    def decorator(orig_fn):
+        @functools.wraps(orig_fn)
+        def wrapper(*args, **kwargs):
+            depth = _enter_hook()
+            try:
+                res = orig_fn(*args, **kwargs)
+            finally:
+                _exit_hook()
+
+            if depth == 1:
+                try:
+                    file_arg = args[0] if len(args) > 0 else kwargs.get(source_kw)
+                    rows, cols = _extract_shape(res)
+                    col_names: List[str] = []
+                    dtypes: Dict[str, str] = {}
+
+                    if hasattr(res, "columns"):
+                        col_names = [str(c) for c in res.columns][:100]
+                    if hasattr(res, "dtypes"):
+                        try:
+                            for col_k, dt in list(res.dtypes.items())[:100]:
+                                dtypes[str(col_k)] = str(dt)
+                        except Exception:
+                            pass
+
+                    if isinstance(file_arg, (str, Path)):
+                        file_path = Path(file_arg)
+                        exists = file_path.exists() and file_path.is_file()
+                        sha = compute_sha256(file_path) if exists else ""
+                        file_size = file_path.stat().st_size if exists else 0
+                        name = file_path.name
+                        path_str = str(file_path.resolve()) if exists else str(file_arg)
+                    else:
+                        sha = compute_dataframe_sha256(res)
+                        file_size = 0
+                        name = f"{fmt_name}_query_dataset"
+                        path_str = f"<{fmt_name}>"
+
+                    buffer.add_dataset_event({
+                        "name": name,
+                        "path": path_str,
+                        "format": fmt_name,
+                        "sha256": sha,
+                        "rows_count": rows or 0,
+                        "columns_count": cols or 0,
+                        "columns": col_names,
+                        "dtypes": dtypes,
+                        "size_bytes": file_size,
+                    })
+                except Exception as exc:
+                    _debug_log(f"Data loader hook error ({fmt_name}): {exc}")
+
+            return res
+
+        return wrapper
+
+    return decorator
+
+
+# ── Model Fit & Score Wrappers ───────────────────────────────────────────────
+
+def _wrap_estimator_fit(framework: str):
+    def decorator(orig_fit):
+        @functools.wraps(orig_fit)
+        def wrapper(self, *args, **kwargs):
+            depth = _enter_hook()
+            start_time = time.perf_counter()
+            try:
+                res = orig_fit(self, *args, **kwargs)
+            finally:
+                _exit_hook()
+            duration = round(time.perf_counter() - start_time, 3)
+
+            if depth == 1:
+                try:
+                    model_name = self.__class__.__name__
+                    module_name = self.__class__.__module__
+                    hyperparams = _extract_hyperparams(self)
+                    sample_size, feature_count = _extract_shape(args[0]) if args else (None, None)
+
+                    buffer.add_experiment_event({
+                        "name": f"{model_name} Run",
+                        "model_name": model_name,
+                        "framework": framework,
+                        "module": module_name,
+                        "hyperparams": hyperparams,
+                        "sample_size": sample_size,
+                        "feature_count": feature_count,
+                        "duration_seconds": duration,
+                        "duration_str": f"{duration}s",
+                        "status": "completed",
+                    })
+                except Exception as exc:
+                    _debug_log(f"Model fit hook error ({framework}): {exc}")
+
+            return res
+
+        return wrapper
+
+    return decorator
+
+
+def _wrap_estimator_score(orig_score):
+    @functools.wraps(orig_score)
+    def wrapper(self, *args, **kwargs):
+        score_val = orig_score(self, *args, **kwargs)
+        try:
+            estimator_type = getattr(self, "_estimator_type", "")
+            if estimator_type == "classifier":
+                norm = normalize_metric_value("accuracy", score_val)
+                if norm is not None:
+                    buffer.update_latest_experiment_metrics({"accuracy": norm})
+            elif estimator_type == "regressor":
+                norm = normalize_metric_value("r2", score_val)
+                if norm is not None:
+                    buffer.update_latest_experiment_metrics({"r2": norm})
+        except Exception as exc:
+            _debug_log(f"Estimator score hook error: {exc}")
+        return score_val
+
+    return wrapper
+
+
+def _wrap_metric_fn(metric_key: str):
+    def decorator(orig_fn):
+        @functools.wraps(orig_fn)
+        def wrapper(*args, **kwargs):
+            val = orig_fn(*args, **kwargs)
+            try:
+                norm = normalize_metric_value(metric_key, val)
+                if norm is not None:
+                    buffer.update_latest_experiment_metrics({metric_key: norm})
+            except Exception as exc:
+                _debug_log(f"Metric hook error ({metric_key}): {exc}")
+            return val
+
+        return wrapper
+
+    return decorator
+
+
+# ── Preprocessing Wrappers ───────────────────────────────────────────────────
+
+def _wrap_preprocessing_transform(orig_fn):
+    @functools.wraps(orig_fn)
+    def wrapper(self, *args, **kwargs):
+        depth = _enter_hook()
+        start_time = time.perf_counter()
+        try:
+            res = orig_fn(self, *args, **kwargs)
+        finally:
+            _exit_hook()
+        duration_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
+
+        if depth == 1:
+            try:
+                in_shape = _extract_shape(args[0]) if args else (None, None)
+                out_shape = _extract_shape(res)
+                buffer.add_preprocessing_event({
+                    "step_name": self.__class__.__name__,
+                    "module": self.__class__.__module__,
+                    "params": _extract_hyperparams(self),
+                    "input_shape": list(in_shape),
+                    "output_shape": list(out_shape),
+                    "duration_ms": duration_ms,
+                })
+            except Exception as exc:
+                _debug_log(f"Preprocessing hook error: {exc}")
+
+        return res
+
+    return wrapper
+
+
+def _wrap_train_test_split(orig_fn):
     @functools.wraps(orig_fn)
     def wrapper(*args, **kwargs):
-        res = orig_fn(*args, **kwargs)
-
+        depth = _enter_hook()
+        start_time = time.perf_counter()
         try:
-            # First positional arg is usually the file path or buffer
-            file_arg = args[0] if len(args) > 0 else kwargs.get("filepath_or_buffer")
-            if isinstance(file_arg, (str, Path)):
-                file_path = Path(file_arg)
-                sha = compute_sha256(file_path) if file_path.exists() else ""
-                file_size = file_path.stat().st_size if file_path.exists() else 0
+            res = orig_fn(*args, **kwargs)
+        finally:
+            _exit_hook()
+        duration_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
 
-                rows = len(res) if hasattr(res, "__len__") else 0
-                cols = len(res.columns) if hasattr(res, "columns") else 0
-                col_names = [str(c) for c in res.columns] if hasattr(res, "columns") else []
-
-                buffer.add_dataset_event({
-                    "name": file_path.name,
-                    "path": str(file_path.resolve()),
-                    "format": fmt_name,
-                    "sha256": sha,
-                    "rows_count": rows,
-                    "columns_count": cols,
-                    "columns": col_names[:50],
-                    "size_bytes": file_size,
+        if depth == 1:
+            try:
+                in_shape = _extract_shape(args[0]) if args else (None, None)
+                split_params = {
+                    k: kwargs[k]
+                    for k in ("test_size", "train_size", "random_state", "shuffle")
+                    if k in kwargs
+                }
+                buffer.add_preprocessing_event({
+                    "step_name": "train_test_split",
+                    "module": "sklearn.model_selection",
+                    "params": split_params,
+                    "input_shape": list(in_shape),
+                    "output_shape": [len(res)] if isinstance(res, (list, tuple)) else [],
+                    "duration_ms": duration_ms,
                 })
-        except Exception as e:
-            # Instrumentation must NEVER break user execution
-            pass
-
+            except Exception as exc:
+                _debug_log(f"train_test_split hook error: {exc}")
         return res
+
     return wrapper
 
-def _wrap_sklearn_fit(orig_fit):
+
+# ── Optional Deep Learning / GBDT Wrappers ───────────────────────────────────
+
+def _wrap_keras_fit(orig_fit):
     @functools.wraps(orig_fit)
     def wrapper(self, *args, **kwargs):
+        depth = _enter_hook()
         start_time = time.perf_counter()
-        res = orig_fit(self, *args, **kwargs)
+        try:
+            history = orig_fit(self, *args, **kwargs)
+        finally:
+            _exit_hook()
         duration = round(time.perf_counter() - start_time, 3)
 
-        try:
-            model_name = self.__class__.__name__
-            module_name = self.__class__.__module__
+        if depth == 1:
+            try:
+                hist_dict = getattr(history, "history", {}) or {}
+                epochs_run = len(next(iter(hist_dict.values()), []))
+                metrics_history: List[Dict[str, Any]] = []
+                for idx in range(epochs_run):
+                    ep_entry: Dict[str, Any] = {"epoch": idx + 1}
+                    for k, vals in hist_dict.items():
+                        if idx < len(vals):
+                            ep_entry[k] = round(float(vals[idx]), 4)
+                    metrics_history.append(ep_entry)
 
-            # Extract hyperparams safely
-            hyperparams = {}
-            if hasattr(self, "get_params"):
-                try:
-                    raw_params = self.get_params(deep=False)
-                    for k, v in raw_params.items():
-                        if isinstance(v, (int, float, str, bool)) or v is None:
-                            hyperparams[k] = v
-                        else:
-                            hyperparams[k] = str(v)
-                except Exception:
-                    pass
+                final_metrics: Dict[str, Any] = {}
+                for k in ("accuracy", "acc", "val_accuracy", "val_acc"):
+                    if k in hist_dict and hist_dict[k]:
+                        final_metrics["accuracy"] = normalize_metric_value("accuracy", hist_dict[k][-1])
+                for k in ("val_loss", "loss"):
+                    if k in hist_dict and hist_dict[k]:
+                        final_metrics["loss"] = round(float(hist_dict[k][-1]), 4)
+                        break
 
-            # Extract sample sizes from first arg (X)
-            sample_size = None
-            feature_count = None
-            if len(args) > 0:
-                X = args[0]
-                if hasattr(X, "shape"):
-                    sample_size = int(X.shape[0])
-                    feature_count = int(X.shape[1]) if len(X.shape) > 1 else 1
-                elif hasattr(X, "__len__"):
-                    sample_size = len(X)
+                hyperparams = {
+                    "epochs": kwargs.get("epochs", epochs_run),
+                    "batch_size": kwargs.get("batch_size", 32),
+                    "optimizer": self.optimizer.__class__.__name__ if getattr(self, "optimizer", None) else "Unknown",
+                }
+                sample_size, feature_count = _extract_shape(args[0]) if args else (None, None)
 
-            buffer.add_experiment_event({
-                "model_name": model_name,
-                "module": module_name,
-                "hyperparams": hyperparams,
-                "sample_size": sample_size,
-                "feature_count": feature_count,
-                "duration_seconds": duration,
-                "duration_str": f"{duration}s",
-            })
-        except Exception:
-            # Passive tracking guarantee
-            pass
+                buffer.add_experiment_event({
+                    "name": f"{self.__class__.__name__} Run",
+                    "model_name": getattr(self, "name", None) or self.__class__.__name__,
+                    "framework": "TensorFlow/Keras",
+                    "module": self.__class__.__module__,
+                    "hyperparams": hyperparams,
+                    "metrics": final_metrics,
+                    "metrics_history": metrics_history,
+                    "sample_size": sample_size,
+                    "feature_count": feature_count,
+                    "duration_seconds": duration,
+                    "duration_str": f"{duration}s",
+                    "status": "completed",
+                })
+            except Exception as exc:
+                _debug_log(f"Keras fit hook error: {exc}")
 
-        return res
+        return history
+
     return wrapper
+
+
+def _wrap_gbdt_train(framework: str):
+    def decorator(orig_train):
+        @functools.wraps(orig_train)
+        def wrapper(params, *args, **kwargs):
+            depth = _enter_hook()
+            start_time = time.perf_counter()
+            try:
+                res = orig_train(params, *args, **kwargs)
+            finally:
+                _exit_hook()
+            duration = round(time.perf_counter() - start_time, 3)
+
+            if depth == 1:
+                try:
+                    clean_params = {
+                        str(k): (v if isinstance(v, (int, float, str, bool)) or v is None else str(v))
+                        for k, v in (params or {}).items()
+                    }
+                    buffer.add_experiment_event({
+                        "name": f"{framework} Booster Run",
+                        "model_name": f"{framework}Booster",
+                        "framework": framework,
+                        "module": orig_train.__module__,
+                        "hyperparams": clean_params,
+                        "duration_seconds": duration,
+                        "duration_str": f"{duration}s",
+                        "status": "completed",
+                    })
+                except Exception as exc:
+                    _debug_log(f"GBDT train hook error ({framework}): {exc}")
+
+            return res
+
+        return wrapper
+
+    return decorator
+
+
+def _wrap_torch_save(orig_save):
+    @functools.wraps(orig_save)
+    def wrapper(obj, f, *args, **kwargs):
+        res = orig_save(obj, f, *args, **kwargs)
+        try:
+            if isinstance(f, (str, Path)):
+                p = Path(f)
+                size_bytes = p.stat().st_size if p.exists() else 0
+                buffer.update_latest_experiment_params({
+                    "checkpoint_path": str(p),
+                    "checkpoint_size_mb": round(size_bytes / (1024 * 1024), 3),
+                })
+        except Exception as exc:
+            _debug_log(f"torch.save hook error: {exc}")
+        return res
+
+    return wrapper
+
+
+def _wrap_hf_train(orig_train):
+    @functools.wraps(orig_train)
+    def wrapper(self, *args, **kwargs):
+        depth = _enter_hook()
+        start_time = time.perf_counter()
+        try:
+            res = orig_train(self, *args, **kwargs)
+        finally:
+            _exit_hook()
+        duration = round(time.perf_counter() - start_time, 3)
+
+        if depth == 1:
+            try:
+                model_cls = getattr(getattr(self, "model", None), "__class__", type(self)).__name__
+                train_args = getattr(self, "args", None)
+                hyperparams = {}
+                if train_args is not None:
+                    for attr in ("learning_rate", "num_train_epochs", "per_device_train_batch_size", "weight_decay"):
+                        if hasattr(train_args, attr):
+                            hyperparams[attr] = getattr(train_args, attr)
+                metrics = {}
+                raw_metrics = getattr(res, "metrics", None) or {}
+                if "train_loss" in raw_metrics:
+                    metrics["loss"] = round(float(raw_metrics["train_loss"]), 4)
+
+                buffer.add_experiment_event({
+                    "name": f"HF {model_cls} Train",
+                    "model_name": model_cls,
+                    "framework": "HuggingFace Transformers",
+                    "module": self.__class__.__module__,
+                    "hyperparams": hyperparams,
+                    "metrics": metrics,
+                    "duration_seconds": duration,
+                    "duration_str": f"{duration}s",
+                    "status": "completed",
+                })
+            except Exception as exc:
+                _debug_log(f"HF Trainer.train hook error: {exc}")
+        return res
+
+    return wrapper
+
+
+# ── Public Patch / Unpatch Lifecycle ─────────────────────────────────────────
 
 def patch_all():
     global _IS_INSTRUMENTED
-    if _IS_INSTRUMENTED:
-        return
+    with _PATCH_LOCK:
+        if _IS_INSTRUMENTED:
+            return
 
-    # 1. Instrument Pandas
-    try:
-        import pandas as pd
-        if "pandas.read_csv" not in _ORIGINAL_FUNCS:
-            _ORIGINAL_FUNCS["pandas.read_csv"] = pd.read_csv
-            pd.read_csv = _wrap_pandas_loader(pd.read_csv, "csv")
+        # 1. Pandas data loaders
+        try:
+            import pandas as pd
 
-        if hasattr(pd, "read_parquet") and "pandas.read_parquet" not in _ORIGINAL_FUNCS:
-            _ORIGINAL_FUNCS["pandas.read_parquet"] = pd.read_parquet
-            pd.read_parquet = _wrap_pandas_loader(pd.read_parquet, "parquet")
+            pandas_loaders = [
+                ("read_csv", "csv", "filepath_or_buffer"),
+                ("read_parquet", "parquet", "path"),
+                ("read_excel", "excel", "io"),
+                ("read_json", "json", "path_or_buf"),
+                ("read_feather", "feather", "path"),
+                ("read_sql", "sql", "sql"),
+                ("read_sql_query", "sql", "sql"),
+                ("read_sql_table", "sql", "table_name"),
+            ]
+            for fn_name, fmt, kw in pandas_loaders:
+                _patch_attr(pd, fn_name, _wrap_tabular_loader(fmt, kw), f"pandas.{fn_name}")
+        except ImportError:
+            pass
 
-        if hasattr(pd, "read_excel") and "pandas.read_excel" not in _ORIGINAL_FUNCS:
-            _ORIGINAL_FUNCS["pandas.read_excel"] = pd.read_excel
-            pd.read_excel = _wrap_pandas_loader(pd.read_excel, "excel")
-    except ImportError:
-        pass
+        # 2. Polars & NumPy loaders (optional)
+        try:
+            pl = importlib.import_module("polars")
 
-    # 2. Instrument Scikit-learn via Estimator Registry
-    try:
-        from sklearn.utils import all_estimators
-        for name, cls in all_estimators():
-            if hasattr(cls, "fit") and callable(getattr(cls, "fit")):
-                key = f"sklearn.{name}.fit"
-                if key not in _ORIGINAL_FUNCS:
-                    _ORIGINAL_FUNCS[key] = (cls, getattr(cls, "fit"))
-                    setattr(cls, "fit", _wrap_sklearn_fit(getattr(cls, "fit")))
-    except ImportError:
-        pass
+            _patch_attr(pl, "read_csv", _wrap_tabular_loader("csv", "source"), "polars.read_csv")
+            _patch_attr(pl, "read_parquet", _wrap_tabular_loader("parquet", "source"), "polars.read_parquet")
+        except ImportError:
+            pass
 
-    _IS_INSTRUMENTED = True
+        try:
+            np = importlib.import_module("numpy")
+
+            _patch_attr(np, "load", _wrap_tabular_loader("npy", "file"), "numpy.load")
+        except ImportError:
+            pass
+
+        # 3. Scikit-learn estimators (registry + Pipeline + SearchCV)
+        try:
+            from sklearn.utils import all_estimators
+
+            for name, cls in all_estimators():
+                if "fit" in cls.__dict__ and callable(cls.__dict__["fit"]):
+                    _patch_attr(cls, "fit", _wrap_estimator_fit("Scikit-Learn"), f"sklearn.{cls.__module__}.{name}.fit")
+                if "score" in cls.__dict__ and callable(cls.__dict__["score"]):
+                    _patch_attr(cls, "score", _wrap_estimator_score, f"sklearn.{cls.__module__}.{name}.score")
+
+            try:
+                from sklearn.pipeline import Pipeline
+                _patch_attr(Pipeline, "fit", _wrap_estimator_fit("Scikit-Learn"), "sklearn.pipeline.Pipeline.fit")
+                _patch_attr(Pipeline, "score", _wrap_estimator_score, "sklearn.pipeline.Pipeline.score")
+            except ImportError:
+                pass
+
+            try:
+                from sklearn.model_selection import GridSearchCV, RandomizedSearchCV
+                _patch_attr(GridSearchCV, "fit", _wrap_estimator_fit("Scikit-Learn"), "sklearn.GridSearchCV.fit")
+                _patch_attr(RandomizedSearchCV, "fit", _wrap_estimator_fit("Scikit-Learn"), "sklearn.RandomizedSearchCV.fit")
+            except ImportError:
+                pass
+        except ImportError:
+            pass
+
+        # 4. Scikit-learn preprocessing & train_test_split
+        try:
+            from sklearn import model_selection
+            _patch_attr(model_selection, "train_test_split", _wrap_train_test_split, "sklearn.model_selection.train_test_split")
+
+            for mod_path in ("sklearn.preprocessing", "sklearn.impute", "sklearn.decomposition", "sklearn.compose"):
+                try:
+                    mod = __import__(mod_path, fromlist=["*"])
+                    for attr_name in dir(mod):
+                        obj = getattr(mod, attr_name, None)
+                        if isinstance(obj, type) and "fit_transform" in obj.__dict__:
+                            _patch_attr(
+                                obj,
+                                "fit_transform",
+                                _wrap_preprocessing_transform,
+                                f"{mod_path}.{attr_name}.fit_transform",
+                            )
+                except ImportError:
+                    pass
+        except ImportError:
+            pass
+
+        # 5. Scikit-learn metrics
+        try:
+            from sklearn import metrics as sk_metrics
+
+            metric_hooks = [
+                ("accuracy_score", "accuracy"),
+                ("f1_score", "f1"),
+                ("precision_score", "precision"),
+                ("recall_score", "recall"),
+                ("roc_auc_score", "roc_auc"),
+                ("mean_squared_error", "mse"),
+                ("r2_score", "r2"),
+                ("log_loss", "loss"),
+            ]
+            for fn_name, metric_key in metric_hooks:
+                _patch_attr(sk_metrics, fn_name, _wrap_metric_fn(metric_key), f"sklearn.metrics.{fn_name}")
+        except ImportError:
+            pass
+
+        # 6. XGBoost & LightGBM (optional)
+        try:
+            xgb = importlib.import_module("xgboost")
+
+            _patch_attr(xgb, "train", _wrap_gbdt_train("XGBoost"), "xgboost.train")
+            if hasattr(xgb, "XGBModel"):
+                _patch_attr(xgb.XGBModel, "fit", _wrap_estimator_fit("XGBoost"), "xgboost.XGBModel.fit")
+        except ImportError:
+            pass
+
+        try:
+            lgb = importlib.import_module("lightgbm")
+
+            _patch_attr(lgb, "train", _wrap_gbdt_train("LightGBM"), "lightgbm.train")
+            if hasattr(lgb, "LGBMModel"):
+                _patch_attr(lgb.LGBMModel, "fit", _wrap_estimator_fit("LightGBM"), "lightgbm.LGBMModel.fit")
+        except ImportError:
+            pass
+
+        # 7. TensorFlow / Keras (optional)
+        try:
+            tf = importlib.import_module("tensorflow")
+
+            _patch_attr(tf.keras.Model, "fit", _wrap_keras_fit, "tf.keras.Model.fit")
+        except Exception:
+            try:
+                keras = importlib.import_module("keras")
+                _patch_attr(keras.Model, "fit", _wrap_keras_fit, "keras.Model.fit")
+            except Exception:
+                pass
+
+        # 8. PyTorch save hook (optional)
+        try:
+            torch = importlib.import_module("torch")
+
+            _patch_attr(torch, "save", _wrap_torch_save, "torch.save")
+        except ImportError:
+            pass
+
+        # 9. HuggingFace Transformers Trainer (optional)
+        try:
+            transformers_mod = importlib.import_module("transformers")
+            Trainer = getattr(transformers_mod, "Trainer", None)
+            if Trainer is not None:
+                _patch_attr(Trainer, "train", _wrap_hf_train, "transformers.Trainer.train")
+        except ImportError:
+            pass
+
+        _IS_INSTRUMENTED = True
+
 
 def unpatch_all():
     global _IS_INSTRUMENTED
-    if not _IS_INSTRUMENTED:
-        return
+    with _PATCH_LOCK:
+        if not _IS_INSTRUMENTED:
+            return
 
-    try:
-        import pandas as pd
-        if "pandas.read_csv" in _ORIGINAL_FUNCS:
-            pd.read_csv = _ORIGINAL_FUNCS.pop("pandas.read_csv")
-        if "pandas.read_parquet" in _ORIGINAL_FUNCS:
-            pd.read_parquet = _ORIGINAL_FUNCS.pop("pandas.read_parquet")
-        if "pandas.read_excel" in _ORIGINAL_FUNCS:
-            pd.read_excel = _ORIGINAL_FUNCS.pop("pandas.read_excel")
-    except ImportError:
-        pass
+        for target, attr, orig in reversed(_ORIGINAL_ATTRS):
+            try:
+                setattr(target, attr, orig)
+            except Exception as exc:
+                _debug_log(f"Failed restoring {target}.{attr}: {exc}")
 
-    # Restore scikit-learn estimators
-    for key, val in list(_ORIGINAL_FUNCS.items()):
-        if key.startswith("sklearn.") and isinstance(val, tuple):
-            cls, orig_fit = val
-            setattr(cls, "fit", orig_fit)
-            _ORIGINAL_FUNCS.pop(key, None)
-
-    _IS_INSTRUMENTED = False
+        _ORIGINAL_ATTRS.clear()
+        _PATCHED_KEYS.clear()
+        _IS_INSTRUMENTED = False

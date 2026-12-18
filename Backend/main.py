@@ -5,11 +5,9 @@ backend_dir = Path(__file__).resolve().parent
 if str(backend_dir) not in sys.path:
     sys.path.insert(0, str(backend_dir))
 
-from fastapi import FastAPI, Depends, Security
+from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
-import os
-import httpx
-from core.config import FRONTEND_URL, SUPABASE_URL, SUPABASE_ANON_KEY
+from core.config import FRONTEND_URL
 from core.auth import get_current_user
 from core.database import db_get
 from dataset_versioning.router import router as dataset_router

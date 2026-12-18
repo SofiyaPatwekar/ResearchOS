@@ -1,7 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Query
 from fastapi.responses import FileResponse
-from typing import Optional, List, Dict, Any
-import json
+from typing import Optional
 from core.auth import get_current_user
 from core.database import db_get, db_get_one, db_post, db_patch, log_activity
 from dataset_versioning.hasher import compute_file_sha256

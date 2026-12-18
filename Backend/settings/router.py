@@ -2,11 +2,12 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from typing import Optional, Dict, Any, List
 from pathlib import Path
-import os
+from datetime import datetime, timedelta, timezone
+import secrets
 import httpx
-from core.auth import get_current_user
+from core.auth import get_current_user, require_user_jwt, hash_sdk_token, SDK_TOKEN_PREFIX
 from core.config import SUPABASE_URL, SUPABASE_ANON_KEY
-from core.database import db_get, log_activity
+from core.database import db_get, db_post, db_patch, log_activity
 
 router = APIRouter(prefix="/api/settings", tags=["Settings"])
 
@@ -15,6 +16,12 @@ class SettingsUpdate(BaseModel):
     notifications: Optional[Dict[str, Any]] = None
     privacy: Optional[Dict[str, Any]] = None
     tracking: Optional[Dict[str, Any]] = None
+
+
+class SdkTokenCreate(BaseModel):
+    name: str = "Python SDK Key"
+    expires_days: Optional[int] = None
+    scopes: Optional[List[str]] = None
 
 def format_bytes(b: int) -> str:
     if b < 1024:
@@ -217,3 +224,93 @@ async def update_settings(data: SettingsUpdate, user: dict = Depends(get_current
     )
 
     return {"status": "success", "message": "Settings successfully saved"}
+
+
+@router.get("/sdk-tokens")
+async def list_sdk_tokens(user: dict = Depends(require_user_jwt)):
+    """Lists the current user's SDK API keys (masked prefixes only)."""
+    token = user["_token"]
+    user_id = user["id"]
+    rows = await db_get(
+        "sdk_tokens",
+        token,
+        {
+            "user_id": f"eq.{user_id}",
+            "select": "id,name,token_prefix,scopes,last_used_at,expires_at,revoked_at,created_at",
+            "order": "created_at.desc",
+        },
+    )
+    return rows
+
+
+@router.post("/sdk-tokens")
+async def create_sdk_token(payload: SdkTokenCreate, user: dict = Depends(require_user_jwt)):
+    """Generates a new scoped, revocable `ros_live_...` SDK token. Plaintext is returned once."""
+    token = user["_token"]
+    user_id = user["id"]
+
+    raw_secret = f"{SDK_TOKEN_PREFIX}{secrets.token_urlsafe(32)}"
+    token_prefix = raw_secret[:16]
+    token_hash = hash_sdk_token(raw_secret)
+
+    expires_at = None
+    if payload.expires_days and payload.expires_days > 0:
+        expires_at = (datetime.now(timezone.utc) + timedelta(days=payload.expires_days)).isoformat()
+
+    record = {
+        "user_id": user_id,
+        "name": (payload.name or "Python SDK Key").strip()[:120],
+        "token_prefix": token_prefix,
+        "token_hash": token_hash,
+        "scopes": payload.scopes or ["tracking:write", "datasets:write", "experiments:write"],
+        "expires_at": expires_at,
+    }
+    created = await db_post("sdk_tokens", token, record)
+    if not created:
+        raise HTTPException(
+            status_code=500,
+            detail="Failed to create SDK token. Ensure sdk_tokens table exists in Supabase.",
+        )
+
+    await log_activity(
+        token,
+        user_id,
+        f"Generated SDK API key '{record['name']}' ({token_prefix}...)",
+        icon="settings",
+        activity_type="settings",
+    )
+
+    return {
+        "id": created.get("id"),
+        "name": created.get("name"),
+        "token": raw_secret,
+        "token_prefix": token_prefix,
+        "scopes": created.get("scopes"),
+        "expires_at": created.get("expires_at"),
+        "created_at": created.get("created_at"),
+    }
+
+
+@router.delete("/sdk-tokens/{token_id}")
+async def revoke_sdk_token(token_id: str, user: dict = Depends(require_user_jwt)):
+    """Revokes an existing SDK API key immediately."""
+    token = user["_token"]
+    user_id = user["id"]
+
+    updated = await db_patch(
+        "sdk_tokens",
+        token,
+        {"id": f"eq.{token_id}", "user_id": f"eq.{user_id}", "revoked_at": "is.null"},
+        {"revoked_at": datetime.now(timezone.utc).isoformat()},
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="Active SDK token not found")
+
+    await log_activity(
+        token,
+        user_id,
+        f"Revoked SDK API key {updated.get('token_prefix', '')}...",
+        icon="settings",
+        activity_type="settings",
+    )
+    return {"status": "revoked", "id": token_id}

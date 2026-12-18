@@ -1,6 +1,12 @@
 import { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { fetchSettings, saveSettings } from '../lib/api';
+import {
+  fetchSettings,
+  saveSettings,
+  fetchSdkTokens,
+  createSdkToken,
+  revokeSdkToken,
+} from '../lib/api';
 import { supabase } from '../lib/supabaseClient';
 import './Settings.css';
 
@@ -101,6 +107,11 @@ export default function Settings() {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [tokenCopied, setTokenCopied] = useState(false);
+  const [sdkTokens, setSdkTokens] = useState([]);
+  const [newTokenName, setNewTokenName] = useState('Local Notebook Key');
+  const [createdToken, setCreatedToken] = useState(null);
+  const [creatingToken, setCreatingToken] = useState(false);
+  const [tokenError, setTokenError] = useState('');
   const [pwdStatus, setPwdStatus] = useState('');
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRole, setInviteRole] = useState('Contributor');
@@ -204,6 +215,11 @@ export default function Settings() {
 
       if (data.tracking) {
         setTrack(t => ({ ...t, ...data.tracking }));
+      }
+
+      const tokens = await fetchSdkTokens();
+      if (mounted && Array.isArray(tokens)) {
+        setSdkTokens(tokens);
       }
     };
 
@@ -637,45 +653,147 @@ export default function Settings() {
           {/* ── Tracking Preferences ── */}
           {section === 'tracking' && (
             <>
-              <SectionCard title="Python SDK Authentication & Setup">
+              <SectionCard title="Python SDK Authentication & API Keys">
                 <div style={{ padding: '6px 0 14px' }}>
-                  <p style={{ fontSize: '13px', color: '#475569', margin: '0 0 10px 0' }}>
-                    Your personal SDK access token connects Python sessions (VS Code, Jupyter, Google Colab, or CLI) directly to your ResearchOS account. All tracked datasets and experiments are automatically linked to your user dashboard.
+                  <p style={{ fontSize: '13px', color: '#475569', margin: '0 0 12px 0' }}>
+                    Generate scoped, revocable <code>ros_live_...</code> API keys for your Python environments (CLI, Jupyter, Google Colab, VS Code). Keys can be revoked anytime without signing out of your web account.
                   </p>
-                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+
+                  <div style={{ display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '12px' }}>
                     <input
-                      type="password"
-                      readOnly
-                      value={session?.access_token || 'Please sign in to view SDK token'}
+                      type="text"
+                      value={newTokenName}
+                      onChange={e => setNewTokenName(e.target.value)}
+                      placeholder="Key label (e.g. Lab GPU Server)"
                       style={{
                         flex: 1,
-                        padding: '9px 12px',
+                        padding: '8px 12px',
                         background: '#F8FAFC',
                         border: '1px solid #CBD5E1',
                         borderRadius: '6px',
-                        fontSize: '12px',
-                        fontFamily: 'monospace',
-                        color: '#334155',
+                        fontSize: '12.5px',
+                        color: '#0F172A',
                       }}
                     />
                     <button
                       type="button"
-                      onClick={() => {
-                        if (session?.access_token) {
-                          navigator.clipboard.writeText(session.access_token);
-                          setTokenCopied(true);
-                          setTimeout(() => setTokenCopied(false), 3000);
+                      disabled={creatingToken || !session?.access_token}
+                      onClick={async () => {
+                        setCreatingToken(true);
+                        setTokenError('');
+                        const created = await createSdkToken({ name: newTokenName || 'Python SDK Key' });
+                        if (created?.token) {
+                          setCreatedToken(created.token);
+                          setNewTokenName('');
+                          const list = await fetchSdkTokens();
+                          setSdkTokens(list);
+                        } else {
+                          setTokenError('Failed to generate SDK key. Ensure sdk_tokens table exists in Supabase.');
                         }
+                        setCreatingToken(false);
                       }}
                       className="settings-btn-primary"
                       style={{ padding: '9px 16px', fontSize: '12px', whiteSpace: 'nowrap' }}
                     >
-                      {tokenCopied ? '✓ Copied!' : 'Copy SDK Token'}
+                      {creatingToken ? 'Generating…' : '+ Generate SDK Key'}
                     </button>
                   </div>
 
-                  <p style={{ fontSize: '12px', fontWeight: 600, color: '#0F172A', marginTop: '16px', marginBottom: '8px' }}>
-                    Run tracking in your Python notebook or script:
+                  {tokenError && (
+                    <div style={{ padding: '8px 12px', background: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '6px', fontSize: '12px', color: '#B91C1C', marginBottom: '10px' }}>
+                      {tokenError}
+                    </div>
+                  )}
+
+                  {createdToken && (
+                    <div style={{ padding: '12px', background: '#ECFDF5', border: '1px solid #A7F3D0', borderRadius: '8px', marginBottom: '12px' }}>
+                      <div style={{ fontSize: '12px', fontWeight: 600, color: '#065F46', marginBottom: '6px' }}>
+                        Copy your new SDK key now — it will not be shown again:
+                      </div>
+                      <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                        <input
+                          type="text"
+                          readOnly
+                          value={createdToken}
+                          style={{
+                            flex: 1,
+                            padding: '8px 10px',
+                            background: '#FFFFFF',
+                            border: '1px solid #6EE7B7',
+                            borderRadius: '6px',
+                            fontSize: '12px',
+                            fontFamily: 'monospace',
+                            color: '#064E3B',
+                          }}
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard.writeText(createdToken);
+                            setTokenCopied(true);
+                            setTimeout(() => setTokenCopied(false), 3000);
+                          }}
+                          className="settings-btn-primary"
+                          style={{ padding: '8px 14px', fontSize: '12px' }}
+                        >
+                          {tokenCopied ? '✓ Copied!' : 'Copy Key'}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {sdkTokens.length > 0 && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '14px' }}>
+                      {sdkTokens.map(k => (
+                        <div
+                          key={k.id}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            padding: '8px 12px',
+                            background: k.revoked_at ? '#F8FAFC' : '#FFFFFF',
+                            border: '1px solid #E2E8F0',
+                            borderRadius: '8px',
+                            fontSize: '12px',
+                            opacity: k.revoked_at ? 0.6 : 1,
+                          }}
+                        >
+                          <div>
+                            <strong style={{ color: '#0F172A' }}>{k.name}</strong>{' '}
+                            <code style={{ color: '#475569', marginLeft: '6px' }}>{k.token_prefix}…</code>
+                            <span style={{ color: '#94A3B8', marginLeft: '8px', fontSize: '11px' }}>
+                              {k.revoked_at ? 'Revoked' : (k.last_used_at ? `Last used ${k.last_used_at.slice(0, 10)}` : 'Never used')}
+                            </span>
+                          </div>
+                          {!k.revoked_at && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                await revokeSdkToken(k.id);
+                                const list = await fetchSdkTokens();
+                                setSdkTokens(list);
+                              }}
+                              style={{
+                                padding: '4px 10px',
+                                fontSize: '11px',
+                                color: '#DC2626',
+                                background: '#FEF2F2',
+                                border: '1px solid #FECACA',
+                                borderRadius: '6px',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              Revoke
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <p style={{ fontSize: '12px', fontWeight: 600, color: '#0F172A', marginTop: '14px', marginBottom: '8px' }}>
+                    Run tracking in your Python notebook or script (after <code>pip install -e .</code>):
                   </p>
                   <pre style={{
                     background: '#0B1220',
@@ -688,20 +806,21 @@ export default function Settings() {
                     margin: 0,
                     lineHeight: 1.5,
                   }}>
-{`from Backend.tracking_plugin.sdk import tracker
+{`import researchos as ros
 
-# 1. Start tracker with your personal token
-tracker.start(project_id="My Research", token="${session?.access_token ? session.access_token.slice(0, 16) + '...' : 'YOUR_TOKEN'}")
+# 1. Start tracker with your scoped SDK key (or run: researchos login --token ...)
+ros.init(project="My Research", token="${createdToken ? createdToken.slice(0, 16) + '...' : 'ros_live_YOUR_KEY'}")
 
-# 2. Your regular data science code runs as normal
+# 2. Your regular data science code runs automatically
 import pandas as pd
 df = pd.read_csv("my_research_data.csv")
 
 from sklearn.ensemble import RandomForestClassifier
-clf = RandomForestClassifier(n_estimators=50).fit(X, y)
+clf = RandomForestClassifier(n_estimators=50).fit(X_train, y_train)
+clf.score(X_test, y_test)
 
-# 3. Synchronize with your live ResearchOS dashboard!
-tracker.sync()`}
+# 3. Review checklist & sync to your live ResearchOS dashboard
+ros.stop(interactive=True)`}
                   </pre>
                 </div>
               </SectionCard>

@@ -32,15 +32,15 @@ from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score
 
-# Import ResearchOS SDK
+# Import ResearchOS SDK (works installed via `pip install -e .` or directly from repo)
 try:
-    from Backend.tracking_plugin import sdk
+    import researchos as ros
 except ImportError:
-    from tracking_plugin import sdk
+    from tracking_plugin import sdk as ros
 
 # Configuration
 API_URL = os.getenv("RESEARCHOS_API_URL", "http://localhost:8000")
-TOKEN = os.getenv("RESEARCHOS_TOKEN", "") # Paste your JWT or SDK token here if not set in env
+TOKEN = os.getenv("RESEARCHOS_TOKEN", "") # Paste your ros_live_... SDK key here if not set in env
 PROJECT_ID = "Cancer-Biomarkers-Study"
 
 def run_experiment():
@@ -54,15 +54,15 @@ def run_experiment():
     active_token = TOKEN
     if not active_token:
         print("\n[NOTE] No SDK Token provided in code or environment.")
-        print("  You can test tracking buffer offline, or enter your token from")
-        print("  ResearchOS Dashboard -> Settings -> 'Copy SDK Token'.")
+        print("  You can test tracking buffer offline, or enter your ros_live_... key from")
+        print("  ResearchOS Dashboard -> Settings -> 'Tracking Preferences'.")
         token_input = input("  Paste SDK Token (or press ENTER to run offline test): ").strip()
         if token_input:
             active_token = token_input
 
     # Step 1: Initialize passive tracking
     print("\n[1/5] Initializing ResearchOS Tracking SDK...")
-    session_id = sdk.start(
+    session_id = ros.start(
         project_id=PROJECT_ID,
         api_url=API_URL,
         token=active_token,
@@ -101,13 +101,13 @@ def run_experiment():
 
     # Step 5: Stop tracking session and prompt review checklist
     print("\n[5/5] Finalizing session...")
-    summary = sdk.stop(auto_prompt=True, auto_sync=False)
+    summary = ros.stop(auto_prompt=True, auto_sync=False)
 
     # Sync to backend if token available
     if active_token:
         print("\n--> Transmitting telemetry to ResearchOS Backend...")
         try:
-            sync_res = sdk.sync(token=active_token)
+            sync_res = ros.sync(token=active_token)
             print(f"--> [SUCCESS] Synced session to Dashboard! Response: {sync_res}")
             print("\nNEXT STEP: Check your ResearchOS Dashboard:")
             print("  - 'Tracking SDK' page to approve or inspect the captured session.")
