@@ -190,15 +190,36 @@ def log_epoch(epoch: int, **metrics: Any):
             entry[k] = round(float(v), 4)
         except (TypeError, ValueError):
             pass
+
+    train_acc_raw = metrics.get("trainAcc", metrics.get("accuracy", metrics.get("acc")))
+    val_acc_raw = metrics.get("valAcc", metrics.get("val_accuracy", metrics.get("val_acc")))
+    train_loss_raw = metrics.get("trainLoss", metrics.get("loss"))
+    val_loss_raw = metrics.get("valLoss", metrics.get("val_loss"))
+
+    if train_acc_raw is not None:
+        entry["trainAcc"] = normalize_metric_value("accuracy", train_acc_raw)
+    if val_acc_raw is not None:
+        entry["valAcc"] = normalize_metric_value("accuracy", val_acc_raw)
+    if train_loss_raw is not None:
+        try:
+            entry["trainLoss"] = round(float(train_loss_raw), 4)
+        except (TypeError, ValueError):
+            pass
+    if val_loss_raw is not None:
+        try:
+            entry["valLoss"] = round(float(val_loss_raw), 4)
+        except (TypeError, ValueError):
+            pass
+
     buffer.append_epoch_metric(entry)
     latest: Dict[str, Any] = {}
-    for k in ("val_accuracy", "accuracy", "acc"):
+    for k in ("val_accuracy", "valAcc", "accuracy", "trainAcc", "acc"):
         if k in metrics:
             norm = normalize_metric_value("accuracy", metrics[k])
             if norm is not None:
                 latest["accuracy"] = norm
             break
-    for k in ("val_loss", "loss"):
+    for k in ("val_loss", "valLoss", "loss", "trainLoss"):
         if k in metrics:
             try:
                 latest["loss"] = round(float(metrics[k]), 4)
@@ -207,6 +228,57 @@ def log_epoch(epoch: int, **metrics: Any):
             break
     if latest:
         buffer.update_latest_experiment_metrics(latest)
+
+
+def log_confusion_matrix(
+    y_true: Any,
+    y_pred: Any,
+    labels: Optional[Any] = None,
+    model_name: Optional[str] = None,
+) -> bool:
+    """Computes and attaches a confusion matrix + class labels to the active/matching experiment."""
+    try:
+        from sklearn.metrics import confusion_matrix as sk_cm
+        mat = sk_cm(y_true, y_pred)
+        mat_list = [[int(x) for x in row] for row in mat.tolist()]
+    except Exception:
+        return False
+
+    if labels is not None:
+        lbl_list = [str(lb) for lb in labels]
+    else:
+        uniq = sorted({*list(y_true), *list(y_pred)}, key=lambda v: str(v))
+        lbl_list = [str(u) for u in uniq] if len(uniq) == len(mat_list) else [f"Class {i}" for i in range(len(mat_list))]
+
+    return buffer.update_latest_experiment_fields(
+        {"confusion_matrix": mat_list, "confusion_labels": lbl_list},
+        model_name=model_name,
+    )
+
+
+def log_roc_curve(
+    y_true: Any,
+    y_score: Any,
+    model_name: Optional[str] = None,
+) -> bool:
+    """Computes ROC curve points and AUC score for binary classification and attaches them to an experiment."""
+    try:
+        from sklearn.metrics import roc_auc_score, roc_curve as sk_roc
+        fpr, tpr, _ = sk_roc(y_true, y_score)
+        auc_val = round(float(roc_auc_score(y_true, y_score)), 4)
+    except Exception:
+        return False
+
+    pairs = list(zip(fpr, tpr))
+    if len(pairs) > 60:
+        step = (len(pairs) - 1) / 59.0
+        indices = sorted({round(i * step) for i in range(60)})
+        pairs = [pairs[idx] for idx in indices]
+    pts = [{"fpr": round(float(f), 4), "tpr": round(float(t), 4)} for f, t in pairs]
+
+    ok = buffer.update_latest_experiment_fields({"roc_curve": pts}, model_name=model_name)
+    buffer.log_metrics({"auc": auc_val}, model_name=model_name)
+    return ok
 
 
 def log_params(params: Dict[str, Any]):
@@ -326,6 +398,8 @@ tracker = SimpleNamespace(
     log_params=log_params,
     log_dataset=log_dataset,
     log_epoch=log_epoch,
+    log_confusion_matrix=log_confusion_matrix,
+    log_roc_curve=log_roc_curve,
     watch=watch,
     flush_pending=flush_pending,
     ConsentConfig=ConsentConfig,
@@ -345,6 +419,8 @@ __all__ = [
     "log_params",
     "log_dataset",
     "log_epoch",
+    "log_confusion_matrix",
+    "log_roc_curve",
     "watch",
     "flush_pending",
     "tracker",

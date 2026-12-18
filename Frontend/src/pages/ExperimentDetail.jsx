@@ -519,7 +519,22 @@ function TrainingTab({ exp }) {
     );
   }
 
-  const data = exp.epochMetrics;
+  const data = exp.epochMetrics.map((d, idx) => {
+    const scalePct = (v) => (v != null && !isNaN(Number(v)) ? (Number(v) <= 1 ? Number(v) * 100 : Number(v)) : null);
+    const toNumOrNull = (v) => (v != null && !isNaN(Number(v)) ? Number(v) : null);
+    const trainAcc = scalePct(d.trainAcc ?? d.accuracy ?? d.acc);
+    const valAcc = scalePct(d.valAcc ?? d.val_accuracy ?? d.val_acc);
+    const trainLoss = toNumOrNull(d.trainLoss ?? d.loss);
+    const valLoss = toNumOrNull(d.valLoss ?? d.val_loss);
+    return {
+      epoch: d.epoch ?? idx + 1,
+      trainAcc,
+      valAcc,
+      trainLoss,
+      valLoss,
+    };
+  });
+
   const W = 520, H = 180, PAD = { t: 12, r: 12, b: 32, l: 44 };
   const iW = W - PAD.l - PAD.r;
   const iH = H - PAD.t - PAD.b;
@@ -528,34 +543,48 @@ function TrainingTab({ exp }) {
   function toY(val, min, max) { return PAD.t + (1 - (val - min) / ((max - min) || 1)) * iH; }
 
   function polyline(vals, min, max) {
-    return vals.map((v, i) => `${toX(i)},${toY(v, min, max)}`).join(' ');
+    return vals
+      .map((v, i) => (v != null ? `${toX(i)},${toY(v, min, max)}` : null))
+      .filter(Boolean)
+      .join(' ');
   }
 
-  const accVals = data.flatMap(d => [d.trainAcc, d.valAcc]);
-  const lossVals = data.flatMap(d => [d.trainLoss, d.valLoss]);
-  const accMin = Math.max(0, Math.min(...accVals) - 5);
-  const accMax = Math.min(100, Math.max(...accVals) + 2);
+  const accVals = data.flatMap(d => [d.trainAcc, d.valAcc]).filter(v => v != null);
+  const lossVals = data.flatMap(d => [d.trainLoss, d.valLoss]).filter(v => v != null);
+  const accMin = accVals.length ? Math.max(0, Math.min(...accVals) - 5) : 0;
+  const accMax = accVals.length ? Math.min(100, Math.max(...accVals) + 2) : 100;
   const lossMin = 0;
-  const lossMax = Math.max(...lossVals) * 1.1;
+  const lossMax = lossVals.length ? Math.max(...lossVals, 0.01) * 1.1 : 1;
 
   function yTicks(min, max, n = 4) {
     return Array.from({ length: n }, (_, i) => min + (i / (n - 1)) * (max - min));
   }
 
   function Chart({ title, trainVals, valVals, min, max, unit }) {
+    const trainPts = polyline(trainVals, min, max);
+    const valPts = polyline(valVals, min, max);
+    if (!trainPts && !valPts) return null;
+    const lastTrain = [...trainVals].reverse().find(v => v != null);
+    const lastVal = [...valVals].reverse().find(v => v != null);
+    const lastTrainIdx = trainVals.map(v => v != null).lastIndexOf(true);
+    const lastValIdx = valVals.map(v => v != null).lastIndexOf(true);
     return (
       <div className="exp-detail-card card-shadow" style={{ marginBottom: '20px' }}>
         <div className="exp-detail-chart-header">
           <h3 className="exp-detail-card-title-sm">{title}</h3>
           <div className="exp-detail-legend">
-            <div className="exp-detail-legend-item">
-              <div className="exp-detail-legend-line-train" />
-              <span className="exp-detail-legend-lbl">Train</span>
-            </div>
-            <div className="exp-detail-legend-item">
-              <div className="exp-detail-legend-line-val" />
-              <span className="exp-detail-legend-lbl">Val</span>
-            </div>
+            {trainPts && (
+              <div className="exp-detail-legend-item">
+                <div className="exp-detail-legend-line-train" />
+                <span className="exp-detail-legend-lbl">Train</span>
+              </div>
+            )}
+            {valPts && (
+              <div className="exp-detail-legend-item">
+                <div className="exp-detail-legend-line-val" />
+                <span className="exp-detail-legend-lbl">Val</span>
+              </div>
+            )}
           </div>
         </div>
         <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ overflow: 'visible' }}>
@@ -571,12 +600,20 @@ function TrainingTab({ exp }) {
             <text key={d.epoch} x={toX(data.indexOf(d))} y={H - 6} textAnchor="middle" fill="#A0AEBF" fontSize="9" fontFamily="DM Mono">E{d.epoch}</text>
           ))}
           {/* Val line (dashed) */}
-          <polyline points={polyline(valVals, min, max)} fill="none" stroke="#22C7D6" strokeWidth="1.5" strokeDasharray="4,3" strokeLinecap="round" strokeLinejoin="round" />
+          {valPts && (
+            <polyline points={valPts} fill="none" stroke="#22C7D6" strokeWidth="1.5" strokeDasharray="4,3" strokeLinecap="round" strokeLinejoin="round" />
+          )}
           {/* Train line */}
-          <polyline points={polyline(trainVals, min, max)} fill="none" stroke="#0F9D8A" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          {trainPts && (
+            <polyline points={trainPts} fill="none" stroke="#0F9D8A" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          )}
           {/* Last point dot */}
-          <circle cx={toX(data.length - 1)} cy={toY(trainVals[trainVals.length - 1], min, max)} r="3" fill="#0F9D8A" />
-          <circle cx={toX(data.length - 1)} cy={toY(valVals[valVals.length - 1], min, max)} r="3" fill="#22C7D6" />
+          {lastTrain != null && lastTrainIdx >= 0 && (
+            <circle cx={toX(lastTrainIdx)} cy={toY(lastTrain, min, max)} r="3" fill="#0F9D8A" />
+          )}
+          {lastVal != null && lastValIdx >= 0 && (
+            <circle cx={toX(lastValIdx)} cy={toY(lastVal, min, max)} r="3" fill="#22C7D6" />
+          )}
         </svg>
       </div>
     );
@@ -601,10 +638,10 @@ function TrainingTab({ exp }) {
           {[...data].reverse().map(d => (
             <div key={d.epoch} className="exp-detail-epoch-row">
               <span style={{ color: '#6B7C93' }}>{d.epoch}</span>
-              <span style={{ color: '#059669' }}>{d.trainAcc.toFixed(2)}%</span>
-              <span style={{ color: '#22C7D6' }}>{d.valAcc.toFixed(2)}%</span>
-              <span style={{ color: '#0B1220' }}>{d.trainLoss.toFixed(4)}</span>
-              <span style={{ color: '#0B1220' }}>{d.valLoss.toFixed(4)}</span>
+              <span style={{ color: '#059669' }}>{d.trainAcc != null ? `${d.trainAcc.toFixed(2)}%` : '—'}</span>
+              <span style={{ color: '#22C7D6' }}>{d.valAcc != null ? `${d.valAcc.toFixed(2)}%` : '—'}</span>
+              <span style={{ color: '#0B1220' }}>{d.trainLoss != null ? d.trainLoss.toFixed(4) : '—'}</span>
+              <span style={{ color: '#0B1220' }}>{d.valLoss != null ? d.valLoss.toFixed(4) : '—'}</span>
             </div>
           ))}
         </div>
@@ -624,7 +661,9 @@ function ConfusionTab({ exp }) {
   }
 
   const mat = exp.confusionMatrix;
-  const labels = exp.confusionLabels;
+  const labels = (exp.confusionLabels && exp.confusionLabels.length === mat.length)
+    ? exp.confusionLabels
+    : mat.map((_, idx) => `Class ${idx}`);
   const totals = mat.map(row => row.reduce((a, b) => a + b, 0));
   const maxVal = Math.max(...mat.flat());
 
@@ -733,7 +772,7 @@ function RocTab({ exp }) {
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
           <h2 className="exp-detail-card-title" style={{ margin: 0 }}>ROC Curve</h2>
           <div className="exp-detail-auc-badge">
-            <span className="exp-detail-auc-badge-text">AUC = {exp.auc?.toFixed(3)}</span>
+            <span className="exp-detail-auc-badge-text">AUC = {exp.auc != null ? exp.auc.toFixed(3) : '—'}</span>
           </div>
         </div>
         <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', maxWidth: '420px', margin: '0 auto', display: 'block' }}>
@@ -768,7 +807,7 @@ function RocTab({ exp }) {
         <div className="exp-detail-card card-shadow">
           <h2 className="exp-detail-card-title-sm" style={{ marginBottom: '12px' }}>Classifier Quality</h2>
           <div style={{ textAlign: 'center', marginBottom: '16px' }}>
-            <p className="exp-detail-auc-big">{exp.auc?.toFixed(3)}</p>
+            <p className="exp-detail-auc-big">{exp.auc != null ? exp.auc.toFixed(3) : '—'}</p>
             <p className="exp-detail-auc-sub">Area Under Curve</p>
           </div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>

@@ -81,6 +81,9 @@ class TestTrackingSDKCore(unittest.TestCase):
             preds = pipe.predict(X_te)
             acc = sk_metrics.accuracy_score(y_te, preds)
             f1 = sk_metrics.f1_score(y_te, preds, zero_division=0)
+            sk_metrics.confusion_matrix(y_te, preds, labels=[0, 1])
+            probs = pipe.predict_proba(X_te)[:, 1]
+            sk_metrics.roc_curve(y_te, probs)
             self.assertGreaterEqual(acc, 0.0)
             self.assertGreaterEqual(f1, 0.0)
 
@@ -96,13 +99,17 @@ class TestTrackingSDKCore(unittest.TestCase):
             self.assertEqual(len(summary["preprocessing_steps"]), 1)
             self.assertEqual(summary["preprocessing_steps"][0]["step_name"], "train_test_split")
 
-            # Pipeline captured once with percentage-normalized metrics
+            # Pipeline captured once with percentage-normalized metrics, confusion matrix & ROC curve
             self.assertEqual(len(summary["experiments_run"]), 1)
             exp = summary["experiments_run"][0]
             self.assertEqual(exp["model_name"], "Pipeline")
             self.assertIn("accuracy", exp["metrics"])
             self.assertIn("f1", exp["metrics"])
+            self.assertIn("auc", exp["metrics"])
             self.assertEqual(exp["metrics"]["accuracy"], round(acc * 100.0, 2))
+            self.assertEqual(len(exp["confusion_matrix"]), 2)
+            self.assertEqual(exp["confusion_labels"], ["0", "1"])
+            self.assertGreaterEqual(len(exp["roc_curve"]), 2)
             self.assertTrue(summary["environment"].get("python_version"))
         finally:
             csv_path.unlink(missing_ok=True)
@@ -113,7 +120,10 @@ class TestTrackingSDKCore(unittest.TestCase):
             X = np.random.randn(30, 3)
             y = np.array([0, 1] * 15)
             clf = RandomForestClassifier(n_estimators=5, random_state=42).fit(X, y)
+            sdk.log_epoch(1, accuracy=0.80, val_accuracy=0.78, loss=0.45, val_loss=0.49)
             sdk.log_metric("accuracy", 0.915)
+            sdk.log_confusion_matrix([0, 1, 0, 1], [0, 1, 1, 1], labels=["Neg", "Pos"])
+            sdk.log_roc_curve([0, 0, 1, 1], [0.1, 0.4, 0.35, 0.9])
             sdk.log_params({"notes": "baseline check"})
             self.assertIsNotNone(clf)
         summary = sdk.stop(auto_prompt=False, auto_sync=False)
@@ -121,6 +131,11 @@ class TestTrackingSDKCore(unittest.TestCase):
         exp = summary["experiments_run"][0]
         self.assertEqual(exp["name"], "rf-baseline")
         self.assertEqual(exp["metrics"]["accuracy"], 91.5)
+        self.assertIn("auc", exp["metrics"])
+        self.assertEqual(exp["confusion_labels"], ["Neg", "Pos"])
+        self.assertEqual(exp["metrics_history"][0]["trainAcc"], 80.0)
+        self.assertEqual(exp["metrics_history"][0]["valAcc"], 78.0)
+        self.assertGreaterEqual(len(exp["roc_curve"]), 2)
         self.assertEqual(exp["hyperparams"]["notes"], "baseline check")
 
     def test_dynamic_consent_checklist_and_privacy_sanitization(self):
