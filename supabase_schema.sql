@@ -124,14 +124,39 @@ CREATE TABLE IF NOT EXISTS public.tracking_sessions (
     session_token VARCHAR(255) UNIQUE NOT NULL,
     client_name VARCHAR(100) DEFAULT 'Python SDK',
     client_version VARCHAR(50) DEFAULT '1.0.0',
-    status VARCHAR(50) DEFAULT 'active', -- active, closed, error
+    status VARCHAR(50) DEFAULT 'active', -- active, paused, closed, error
     events_count INT DEFAULT 0,
     logs JSONB DEFAULT '[]'::jsonb,
+    consent JSONB DEFAULT '{}'::jsonb,
+    environment JSONB DEFAULT '{}'::jsonb,
     last_ping TIMESTAMPTZ DEFAULT NOW(),
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
--- ── 8. ACTIVITIES LOG TABLE ─────────────────────────────────────────────────
+-- ── 8. SDK API TOKENS TABLE ─────────────────────────────────────────────────
+CREATE TABLE IF NOT EXISTS public.sdk_tokens (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+    name VARCHAR(120) NOT NULL DEFAULT 'Default SDK Key',
+    token_prefix VARCHAR(24) NOT NULL,
+    token_hash VARCHAR(64) UNIQUE NOT NULL,
+    scopes JSONB DEFAULT '["tracking:write", "datasets:write", "experiments:write"]'::jsonb,
+    last_used_at TIMESTAMPTZ,
+    expires_at TIMESTAMPTZ,
+    revoked_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- Idempotent column upgrades for existing deployments
+ALTER TABLE public.datasets ADD COLUMN IF NOT EXISTS sha256 VARCHAR(64);
+ALTER TABLE public.dataset_versions ADD COLUMN IF NOT EXISTS sha256 VARCHAR(64);
+ALTER TABLE public.dataset_versions ADD COLUMN IF NOT EXISTS column_schema JSONB DEFAULT '[]'::jsonb;
+ALTER TABLE public.dataset_versions ADD COLUMN IF NOT EXISTS pca_drift JSONB DEFAULT '[]'::jsonb;
+ALTER TABLE public.dataset_versions ADD COLUMN IF NOT EXISTS quality_breakdown JSONB DEFAULT '[]'::jsonb;
+ALTER TABLE public.tracking_sessions ADD COLUMN IF NOT EXISTS consent JSONB DEFAULT '{}'::jsonb;
+ALTER TABLE public.tracking_sessions ADD COLUMN IF NOT EXISTS environment JSONB DEFAULT '{}'::jsonb;
+
+-- ── 9. ACTIVITIES LOG TABLE ─────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS public.activities (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -150,6 +175,7 @@ ALTER TABLE public.experiments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.lineage_nodes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.lineage_edges ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.tracking_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sdk_tokens ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.activities ENABLE ROW LEVEL SECURITY;
 
 -- Drop existing policies if rerun
@@ -167,6 +193,8 @@ BEGIN
 
     DROP POLICY IF EXISTS "Users can view dataset versions" ON public.dataset_versions;
     DROP POLICY IF EXISTS "Users can insert dataset versions" ON public.dataset_versions;
+    DROP POLICY IF EXISTS "Users can update dataset versions" ON public.dataset_versions;
+    DROP POLICY IF EXISTS "Users can delete dataset versions" ON public.dataset_versions;
 
     DROP POLICY IF EXISTS "Users can view own experiments" ON public.experiments;
     DROP POLICY IF EXISTS "Users can insert own experiments" ON public.experiments;
@@ -181,6 +209,9 @@ BEGIN
 
     DROP POLICY IF EXISTS "Users can view own tracking" ON public.tracking_sessions;
     DROP POLICY IF EXISTS "Users can manage own tracking" ON public.tracking_sessions;
+
+    DROP POLICY IF EXISTS "Users can view own sdk tokens" ON public.sdk_tokens;
+    DROP POLICY IF EXISTS "Users can manage own sdk tokens" ON public.sdk_tokens;
 
     DROP POLICY IF EXISTS "Users can view own activities" ON public.activities;
     DROP POLICY IF EXISTS "Users can insert own activities" ON public.activities;
@@ -205,6 +236,12 @@ CREATE POLICY "Users can view dataset versions" ON public.dataset_versions FOR S
 CREATE POLICY "Users can insert dataset versions" ON public.dataset_versions FOR INSERT WITH CHECK (
     EXISTS (SELECT 1 FROM public.datasets WHERE datasets.id = dataset_versions.dataset_id AND datasets.user_id = auth.uid())
 );
+CREATE POLICY "Users can update dataset versions" ON public.dataset_versions FOR UPDATE USING (
+    EXISTS (SELECT 1 FROM public.datasets WHERE datasets.id = dataset_versions.dataset_id AND datasets.user_id = auth.uid())
+);
+CREATE POLICY "Users can delete dataset versions" ON public.dataset_versions FOR DELETE USING (
+    EXISTS (SELECT 1 FROM public.datasets WHERE datasets.id = dataset_versions.dataset_id AND datasets.user_id = auth.uid())
+);
 
 -- Policies for Experiments
 CREATE POLICY "Users can view own experiments" ON public.experiments FOR SELECT USING (auth.uid() = user_id);
@@ -223,6 +260,10 @@ CREATE POLICY "Users can manage own lineage edges" ON public.lineage_edges FOR A
 CREATE POLICY "Users can view own tracking" ON public.tracking_sessions FOR SELECT USING (auth.uid() = user_id);
 CREATE POLICY "Users can manage own tracking" ON public.tracking_sessions FOR ALL USING (auth.uid() = user_id);
 
+-- Policies for SDK API Tokens
+CREATE POLICY "Users can view own sdk tokens" ON public.sdk_tokens FOR SELECT USING (auth.uid() = user_id);
+CREATE POLICY "Users can manage own sdk tokens" ON public.sdk_tokens FOR ALL USING (auth.uid() = user_id);
+
 -- Policies for Activities
 CREATE POLICY "Users can view own activities" ON public.activities FOR SELECT USING (auth.uid() = user_id);
 CREATE POLICY "Users can insert own activities" ON public.activities FOR INSERT WITH CHECK (auth.uid() = user_id);
@@ -230,5 +271,10 @@ CREATE POLICY "Users can insert own activities" ON public.activities FOR INSERT 
 -- Indexes for lightning fast queries
 CREATE INDEX IF NOT EXISTS idx_projects_user ON public.projects(user_id);
 CREATE INDEX IF NOT EXISTS idx_datasets_user ON public.datasets(user_id);
+CREATE INDEX IF NOT EXISTS idx_datasets_user_sha ON public.datasets(user_id, sha256);
+CREATE INDEX IF NOT EXISTS idx_dataset_versions_sha ON public.dataset_versions(dataset_id, sha256);
 CREATE INDEX IF NOT EXISTS idx_experiments_user ON public.experiments(user_id);
+CREATE INDEX IF NOT EXISTS idx_tracking_user ON public.tracking_sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sdk_tokens_user ON public.sdk_tokens(user_id);
+CREATE INDEX IF NOT EXISTS idx_sdk_tokens_hash ON public.sdk_tokens(token_hash);
 CREATE INDEX IF NOT EXISTS idx_activities_user ON public.activities(user_id);

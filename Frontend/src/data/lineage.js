@@ -176,4 +176,7 @@ export const EDGE_CFG = {
   EVALUATED_BY: { color: '#6366F1', dash: '5,3' },
   PRODUCED:     { color: '#10B981' },
   DERIVED_FROM: { color: '#F59E0B', dash: '4,4' },
+  TRAINS:       { color: '#8B5CF6' },
+  CONNECTS:     { color: '#64748B' },
+  trains:       { color: '#8B5CF6' },
 };

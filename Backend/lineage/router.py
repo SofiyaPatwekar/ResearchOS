@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends
 from core.auth import get_current_user
-from core.database import db_get, db_post
+from core.database import db_get
 
 router = APIRouter(prefix="/api/lineage", tags=["Lineage Graph"])
 

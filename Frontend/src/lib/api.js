@@ -205,8 +205,22 @@ export async function syncTrackingBatch(payload) {
 }
 
 export async function toggleTrackingSession(sessionId, status) {
-    return await apiRequest(`/api/tracking/session/toggle?session_id=${sessionId}&status=${status}`, {
+    const q = `session_id=${encodeURIComponent(sessionId)}&status=${encodeURIComponent(status)}`;
+    return await apiRequest(`/api/tracking/session/toggle?${q}`, {
         method: 'POST',
+    });
+}
+
+export async function updateTrackingSession(sessionId, payload) {
+    return await apiRequest(`/api/tracking/sessions/${encodeURIComponent(sessionId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function deleteTrackingSession(sessionId) {
+    return await apiRequest(`/api/tracking/sessions/${encodeURIComponent(sessionId)}`, {
+        method: 'DELETE',
     });
 }
 
@@ -218,5 +232,22 @@ export async function saveSettings(payload) {
     return await apiRequest('/api/settings', {
         method: 'POST',
         body: JSON.stringify(payload),
+    });
+}
+export async function fetchSdkTokens() {
+    const data = await apiRequest('/api/settings/sdk-tokens');
+    return Array.isArray(data) ? data : [];
+}
+
+export async function createSdkToken(payload) {
+    return await apiRequest('/api/settings/sdk-tokens', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+    });
+}
+
+export async function revokeSdkToken(tokenId) {
+    return await apiRequest(`/api/settings/sdk-tokens/${encodeURIComponent(tokenId)}`, {
+        method: 'DELETE',
     });
 }

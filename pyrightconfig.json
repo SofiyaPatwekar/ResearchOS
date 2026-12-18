@@ -1,0 +1,19 @@
+{
+  "include": [
+    "Backend",
+    "test_datasets"
+  ],
+  "exclude": [
+    "Backend/venv",
+    "Frontend/node_modules",
+    "**/__pycache__"
+  ],
+  "extraPaths": [
+    "Backend"
+  ],
+  "venvPath": "Backend",
+  "venv": "venv",
+  "pythonVersion": "3.11",
+  "reportMissingModuleSource": "none"
+}
+

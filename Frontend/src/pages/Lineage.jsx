@@ -215,7 +215,7 @@ function GraphEdge({ edge, nodes, selected, showLabel, dimmed }) {
   const tgt = nodes.get(edge.target);
   if (!src || !tgt) return null;
 
-  const cfg = EDGE_CFG[edge.label];
+  const cfg = EDGE_CFG[edge.label] || { color: '#94A3B8' };
 
   const x1 = src.x + NW;
   const y1 = src.y + NH / 2;

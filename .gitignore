@@ -22,6 +22,9 @@ Backend/htmlcov/
 Backend/build/
 Backend/dist/
 Backend/*.egg-info/
+*.egg-info/
+build/
+dist/
 Backend/uploads/
 Backend/tmp/
 
