@@ -127,7 +127,61 @@ export async function deleteExperiment(id) {
 }
 
 export async function deleteDataset(id) {
-    return await apiMutateStrict(`/api/datasets/${id}`, 'DELETE', undefined, 'Failed to delete dataset');
+    return await apiMutateStrict(`/api/datasets/${encodeURIComponent(id)}`, 'DELETE', undefined, 'Failed to delete dataset');
+}
+
+export async function updateDataset(id, payload) {
+    return await apiMutateStrict(`/api/datasets/${encodeURIComponent(id)}`, 'PATCH', payload, 'Failed to update dataset');
+}
+
+export async function restoreDatasetVersion(datasetId, versionRef) {
+    return await apiMutateStrict(
+        `/api/datasets/${encodeURIComponent(datasetId)}/versions/${encodeURIComponent(versionRef)}/restore`,
+        'POST',
+        undefined,
+        'Failed to restore dataset version',
+    );
+}
+
+export async function downloadDatasetFile(datasetId, version, fallbackName = 'dataset') {
+    const { data: { session } } = await supabase.auth.getSession();
+    const headers = session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {};
+    const q = version ? `?version=${encodeURIComponent(version)}` : '';
+    const res = await fetch(`${API_BASE_URL}/api/datasets/${encodeURIComponent(datasetId)}/download${q}`, { headers });
+    if (!res.ok) {
+        throw new Error(await parseApiError(res, 'File download failed'));
+    }
+    const disp = res.headers.get('content-disposition') || '';
+    const match = disp.match(/filename="?([^"]+)"?/i);
+    const filename = match?.[1] || `${fallbackName.replace(/\s+/g, '_')}_${version || 'V1'}.csv`;
+    const blob = await res.blob();
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
+    return filename;
+}
+
+export async function exportDatasetProfileJson(datasetId, fallbackName = 'dataset') {
+    const { data: { session } } = await supabase.auth.getSession();
+    const headers = session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {};
+    const res = await fetch(`${API_BASE_URL}/api/datasets/${encodeURIComponent(datasetId)}/export`, { headers });
+    if (!res.ok) {
+        throw new Error(await parseApiError(res, 'Export failed'));
+    }
+    const blob = await res.blob();
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${fallbackName.replace(/[^a-z0-9_-]+/gi, '_')}_profile.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
 }
 
 export async function fetchLineage() {

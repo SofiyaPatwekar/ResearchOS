@@ -35,22 +35,24 @@ export default function VersionComparison({ datasetId, onBack }) {
         if (data) {
           const versions = (data.versions && data.versions.length > 0) ? data.versions : [
             {
-              id: 'v1',
+              id: data.id || 'v1',
               label: data.current_version || 'V1',
               version: data.current_version || 'V1',
-              rows: data.rows_count || 1000,
-              columns: data.columns_count || 10,
-              size: data.size_str || '1.0 MB',
-              qualityScore: data.quality_score || 100,
-              missingValues: 0,
-              duplicates: 0,
+              rows: data.rows_count ?? 0,
+              columns: data.columns_count ?? 0,
+              size: data.size_str || '—',
+              qualityScore: data.quality_score ?? 100,
+              missingValues: data.missing_values_pct ?? 0,
+              duplicates: data.duplicates_pct ?? 0,
               author: 'You',
+              note: 'Current active version.',
               date: data.created_at ? new Date(data.created_at).toLocaleDateString() : 'Initial',
             }
           ];
           setDs({ ...data, versions });
-          setLeftIdx(0);
-          setRightIdx(versions.length > 1 ? versions.length - 1 : 0);
+          // Backend returns versions newest-first; compare Oldest (Base) -> Newest (HEAD)
+          setLeftIdx(versions.length > 1 ? versions.length - 1 : 0);
+          setRightIdx(0);
         }
       } catch (err) {
         console.error('Failed to load dataset for comparison', err);
@@ -92,7 +94,10 @@ export default function VersionComparison({ datasetId, onBack }) {
   if (!ds) {
     return (
       <div className="version-comp-container" style={{ padding: '40px 0' }}>
-        <button onClick={onBack} className="version-comp-breadcrumb-btn">← Back to Datasets</button>
+        <button onClick={onBack} className="version-comp-breadcrumb-btn" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <svg width="13" height="13" fill="none" viewBox="0 0 13 13"><path d="M8.5 2.5L4.5 6.5l4 4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
+          Back to Datasets
+        </button>
         <div style={{ color: '#EF4444', marginTop: '20px' }}>Dataset not found.</div>
       </div>
     );
@@ -107,27 +112,47 @@ export default function VersionComparison({ datasetId, onBack }) {
   const missingDiff = backendDiff?.missing_diff ?? ((right.missingValues || 0) - (left.missingValues || 0));
   const dupDiff = backendDiff?.dup_diff ?? ((right.duplicates || 0) - (left.duplicates || 0));
 
-  const addedCols = (backendDiff?.added_columns && backendDiff.added_columns.length > 0)
-    ? backendDiff.added_columns
-    : (colDiff > 0
-      ? ((ds.name?.toLowerCase().includes('cancer') || ds.name?.toLowerCase().includes('biomarker'))
-        ? ['treatment_cohort']
-        : Array.from({ length: colDiff }, (_, i) => `new_column_${i + 1}`))
-      : []);
+  const addedCols = backendDiff?.added_columns ?? [];
   const removedCols = backendDiff?.removed_columns ?? [];
+  const typeChanges = backendDiff?.type_changes ?? [];
 
   const pcaDriftList = (backendDiff?.pca_drift && backendDiff.pca_drift.length > 0)
     ? backendDiff.pca_drift
-    : ((ds.pcaDrift && ds.pcaDrift.length > 0)
-      ? ds.pcaDrift
-      : [
-          { component: 'PC1', shift: 0.42, explainedVar: 0.44 },
-          { component: 'PC2', shift: 0.19, explainedVar: 0.26 },
-          { component: 'PC3', shift: 0.09, explainedVar: 0.15 },
-          { component: 'PC4', shift: 0.04, explainedVar: 0.09 },
-          { component: 'PC5', shift: 0.02, explainedVar: 0.06 },
-        ]);
+    : (ds.pcaDrift && ds.pcaDrift.length > 0 ? ds.pcaDrift : []);
+  const driftMeta = backendDiff?.drift_metadata || ds.drift_metadata || null;
+  const reconstructionMse = driftMeta?.reconstruction_mse ?? null;
   const maxShift = pcaDriftList.length > 0 ? Math.max(...pcaDriftList.map(p => Number(p.shift) || 0)) : 0;
+  const maxAxis = Math.max(0.5, maxShift * 1.15);
+
+  const handleExportJson = () => {
+    const payload = {
+      dataset: { id: ds.id, name: ds.name, current_version: ds.current_version },
+      base_version: left,
+      compare_version: right,
+      diffs: {
+        rows: rowDiff,
+        columns: colDiff,
+        quality_score: qualityDiff,
+        missing_values_pct: missingDiff,
+        duplicates_pct: dupDiff,
+      },
+      added_columns: addedCols,
+      removed_columns: removedCols,
+      type_changes: typeChanges,
+      pca_drift: pcaDriftList,
+      reconstruction_mse: reconstructionMse,
+      exported_at: new Date().toISOString(),
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${(ds.name || 'dataset').replace(/[^a-z0-9._-]/gi, '_')}_${left.label}_vs_${right.label}.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="version-comp-container">
@@ -143,25 +168,37 @@ export default function VersionComparison({ datasetId, onBack }) {
       <div className="version-comp-header">
         <div>
           <h1 className="version-comp-title">Compare Versions — {ds.name}</h1>
-          <p className="version-comp-subtitle">Side-by-side diff of dataset versions</p>
+          <p className="version-comp-subtitle">Side-by-side schema, quality, and distributional drift comparison</p>
         </div>
-        <button
-          type="button"
-          onClick={() => downloadVersionComparisonPdf({
-            datasetName: ds.name,
-            baseVersion: left,
-            compareVersion: right,
-            diffs: { rowDiff, colDiff, qualityDiff, missingDiff, dupDiff },
-            addedCols,
-            removedCols,
-            pcaDriftList,
-            maxShift,
-          })}
-          className="version-comp-export-btn"
-        >
-          <svg width="13" height="13" fill="none" viewBox="0 0 13 13"><path d="M6.5 1v9M3.5 7l3 3 3-3M2 11h9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/></svg>
-          Export Report
-        </button>
+        <div className="version-comp-actions">
+          <button
+            type="button"
+            onClick={handleExportJson}
+            className="version-comp-export-btn"
+          >
+            <svg width="13" height="13" fill="none" viewBox="0 0 13 13"><path d="M4 3.5L2 6.5l2 3M9 3.5l2 3-2 3M7 2.5l-1 8" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"/></svg>
+            Export JSON
+          </button>
+          <button
+            type="button"
+            onClick={() => downloadVersionComparisonPdf({
+              datasetName: ds.name,
+              baseVersion: left,
+              compareVersion: right,
+              diffs: { rowDiff, colDiff, qualityDiff, missingDiff, dupDiff },
+              addedCols,
+              removedCols,
+              typeChanges,
+              pcaDriftList,
+              maxShift,
+              reconstructionMse,
+            })}
+            className="version-comp-export-btn primary"
+          >
+            <svg width="13" height="13" fill="none" viewBox="0 0 13 13"><path d="M6.5 1v8M3.5 6.5l3 3 3-3M2 11.5h9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/></svg>
+            Export Report
+          </button>
+        </div>
       </div>
 
       {/* Version selectors */}
@@ -215,8 +252,18 @@ export default function VersionComparison({ datasetId, onBack }) {
             <div className="version-comp-summary-sub">
               {s.val === 0
                 ? <span className="version-comp-no-change">No change</span>
-                : <span className={((s.inverse ? s.val < 0 : s.val > 0) ? 'version-comp-status-pos' : 'version-comp-status-neg')}>
-                    {(s.inverse ? s.val < 0 : s.val > 0) ? '▲ Improved' : '▼ Regressed'}
+                : <span className={((s.inverse ? s.val < 0 : s.val > 0) ? 'version-comp-status-pos' : 'version-comp-status-neg')} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    {(s.inverse ? s.val < 0 : s.val > 0) ? (
+                      <>
+                        <svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M5 2L8.5 7H1.5L5 2z" fill="currentColor"/></svg>
+                        Improved
+                      </>
+                    ) : (
+                      <>
+                        <svg width="10" height="10" viewBox="0 0 10 10" fill="none"><path d="M5 8L1.5 3H8.5L5 8z" fill="currentColor"/></svg>
+                        Regressed
+                      </>
+                    )}
                   </span>
               }
             </div>
@@ -282,7 +329,22 @@ export default function VersionComparison({ datasetId, onBack }) {
 
           <div className="version-comp-type-changes">
             <p className="version-comp-sub-head">Data Type Changes</p>
-            <p className="version-comp-sub-desc">No data type changes detected between these versions.</p>
+            {typeChanges.length === 0 ? (
+              <p className="version-comp-sub-desc">No data type changes detected between these versions.</p>
+            ) : (
+              <div className="version-comp-type-list">
+                {typeChanges.map(tc => (
+                  <div key={tc.column} className="version-comp-type-row">
+                    <span className="version-comp-type-col">{tc.column}</span>
+                    <span className="version-comp-type-diff">
+                      <code>{tc.base_type ?? tc.from}</code>
+                      <svg width="11" height="11" fill="none" viewBox="0 0 12 12"><path d="M2.5 6h7M6.5 3l3 3-3 3" stroke="#6B7C93" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"/></svg>
+                      <code>{tc.head_type ?? tc.to}</code>
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 
@@ -291,33 +353,54 @@ export default function VersionComparison({ datasetId, onBack }) {
           <div className="version-comp-card-hdr">
             <h2 className="version-comp-sec-title">PCA Drift Analysis</h2>
             {pcaDriftList && pcaDriftList.length > 0 && (
-              <span className={`version-comp-drift-pill ${maxShift > 0.3 ? 'warn' : 'ok'}`}>
-                {maxShift > 0.3 ? '⚠ Drift detected' : '✓ Stable'}
+              <span className={`version-comp-drift-pill ${maxShift > 0.3 ? 'warn' : 'ok'}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                {maxShift > 0.3 ? (
+                  <>
+                    <svg width="12" height="12" fill="none" viewBox="0 0 12 12"><path d="M6 1.5l4.8 8.5H1.2L6 1.5z" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round"/><path d="M6 4.8v2.4M6 8.6v.2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"/></svg>
+                    Drift detected
+                  </>
+                ) : (
+                  <>
+                    <svg width="12" height="12" fill="none" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.8" stroke="currentColor" strokeWidth="1.2"/><path d="M3.8 6.1l1.5 1.5 3-3" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round"/></svg>
+                    Stable
+                  </>
+                )}
               </span>
             )}
           </div>
           {!pcaDriftList || pcaDriftList.length === 0 ? (
-            <p className="version-comp-empty-text">PCA drift analysis requires at least 2 versions with sufficient rows.</p>
+            <p className="version-comp-empty-text">
+              {driftMeta?.message || 'PCA drift analysis requires at least 2 stored dataset versions with numeric columns.'}
+            </p>
           ) : (
             <div className="version-comp-drift-list">
               {pcaDriftList.map(pc => {
-                const color = pc.shift > 0.3 ? '#EF4444' : pc.shift > 0.15 ? '#F59E0B' : '#10B981';
+                const shiftVal = Number(pc.shift) || 0;
+                const color = shiftVal > 0.3 ? '#EF4444' : shiftVal > 0.15 ? '#F59E0B' : '#10B981';
+                const pct = Math.min(100, (shiftVal / maxAxis) * 100);
+                const thresholdPct = Math.min(100, (0.3 / maxAxis) * 100);
                 return (
                   <div key={pc.component} className="version-comp-drift-row">
                     <div className="version-comp-drift-content">
                       <div className="version-comp-drift-top">
-                        <span className="version-comp-drift-name">{pc.component}</span>
-                        <span className="version-comp-drift-delta" style={{ color }}>Δ {pc.shift.toFixed(2)}</span>
+                        <span className="version-comp-drift-name">
+                          {pc.component}
+                          {pc.explainedVar != null && (
+                            <span style={{ color: '#94A3B8', marginLeft: 6, fontSize: 11 }}>
+                              ({(Number(pc.explainedVar) * 100).toFixed(0)}% var)
+                            </span>
+                          )}
+                        </span>
+                        <span className="version-comp-drift-delta" style={{ color }}>Shift {shiftVal.toFixed(3)}</span>
                       </div>
                       <div className="version-comp-drift-track">
-                        <div className="version-comp-drift-baseline" />
+                        <div className="version-comp-drift-threshold" style={{ left: `${thresholdPct}%` }} title="0.30 significance threshold" />
                         <div
                           className="version-comp-drift-bar"
                           style={{
-                            left: pc.v4 >= 0 ? '50%' : `${50 - Math.min(pc.shift, 0.5) * 100}%`,
-                            width: `${Math.min(pc.shift, 0.5) * 100}%`,
+                            left: '0%',
+                            width: `${pct}%`,
                             backgroundColor: color,
-                            opacity: 0.8,
                           }}
                         />
                       </div>
@@ -325,7 +408,10 @@ export default function VersionComparison({ datasetId, onBack }) {
                   </div>
                 );
               })}
-              <p className="version-comp-drift-note">Shift measured as L2 distance in normalized PCA space. Values &gt;0.3 indicate significant distributional change.</p>
+              <p className="version-comp-drift-note">
+                Shift measured as normalized centroid L2 distance across principal components (dashed marker at 0.30 threshold).
+                {reconstructionMse != null && ` Reconstruction MSE: ${Number(reconstructionMse).toFixed(4)}.`}
+              </p>
             </div>
           )}
         </div>
@@ -337,10 +423,16 @@ export default function VersionComparison({ datasetId, onBack }) {
         <div className="version-comp-notes-grid">
           {[left, right].map((v, i) => (
             <div key={v.id || i} className="version-comp-note-item">
-              <p className="version-comp-note-head">
-                {v.label} {i === 1 && <span className="version-comp-note-head-tag">→ HEAD</span>}
+              <p className="version-comp-note-head" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span>{v.label}</span>
+                {i === 1 && (
+                  <span className="version-comp-note-head-tag" style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
+                    <svg width="10" height="10" fill="none" viewBox="0 0 12 12"><path d="M2.5 6h7M6.5 3l3 3-3 3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/></svg>
+                    COMPARE TARGET
+                  </span>
+                )}
               </p>
-              <p className="version-comp-note-desc">{v.note}</p>
+              <p className="version-comp-note-desc">{v.note || 'No changelog note recorded for this version.'}</p>
               <p className="version-comp-note-meta">{v.date} · {v.author}</p>
             </div>
           ))}

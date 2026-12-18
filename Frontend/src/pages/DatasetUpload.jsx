@@ -1,6 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { createDataset, uploadDatasetFile, fetchProjects } from '../lib/api';
-import { useAuth } from '../context/AuthContext';
+import { uploadDatasetFile, fetchProjects } from '../lib/api';
 import './DatasetUpload.css';
 
 const STEPS = [
@@ -10,7 +9,6 @@ const STEPS = [
 ];
 
 export default function DatasetUpload({ onBack, onSuccess }) {
-  const { user } = useAuth();
   const [step, setStep] = useState('upload');
   const [dragOver, setDragOver] = useState(false);
   const [file, setFile] = useState(null);
@@ -18,7 +16,9 @@ export default function DatasetUpload({ onBack, onSuccess }) {
   const [name, setName] = useState('');
   const [desc, setDesc] = useState('');
   const [type, setType] = useState('Tabular');
+  const [versionLabel, setVersionLabel] = useState('V1');
   const [versionNote, setVersionNote] = useState('Initial upload');
+  const [tagsInput, setTagsInput] = useState('');
   const [projects, setProjects] = useState([]);
   const [projectId, setProjectId] = useState('');
   const [saving, setSaving] = useState(false);
@@ -217,33 +217,28 @@ export default function DatasetUpload({ onBack, onSuccess }) {
   }
 
   async function handleSave() {
+    if (!rawFile) {
+      setErrorMsg('Please attach a dataset file before uploading.');
+      return;
+    }
     setSaving(true);
     setErrorMsg('');
     try {
-      if (rawFile) {
-        // Send multipart form-data to backend
-        const formData = new FormData();
-        formData.append('file', rawFile);
-        formData.append('name', name.trim());
-        formData.append('description', desc.trim());
-        formData.append('dataset_type', type);
-        formData.append('version_label', 'V1');
-        formData.append('version_note', versionNote.trim());
-        if (projectId) {
-          formData.append('project_id', projectId);
-        }
-
-        await uploadDatasetFile(formData);
-      } else {
-        await createDataset({
-          name: name.trim(),
-          description: desc.trim(),
-          type,
-          size_str: file?.size || '1.0 MB',
-          tags: [type],
-          project_id: projectId || undefined,
-        });
+      const formData = new FormData();
+      formData.append('file', rawFile);
+      formData.append('name', name.trim() || rawFile.name);
+      formData.append('description', desc.trim());
+      formData.append('dataset_type', type);
+      formData.append('version_label', versionLabel.trim() || 'V1');
+      formData.append('version_note', versionNote.trim() || 'Initial upload');
+      if (tagsInput.trim()) {
+        formData.append('tags', tagsInput.trim());
       }
+      if (projectId) {
+        formData.append('project_id', projectId);
+      }
+
+      await uploadDatasetFile(formData);
       onSuccess();
     } catch (err) {
       console.error('Failed to upload/create dataset', err);
@@ -297,7 +292,7 @@ export default function DatasetUpload({ onBack, onSuccess }) {
             onClick={() => fileRef.current?.click()}
             className={`dataset-upload-dropzone ${dragOver ? 'dragover' : file ? 'has-file' : ''}`}
           >
-            <input ref={fileRef} type="file" accept=".csv,.parquet,.json,.jsonl,.xlsx" className="dataset-upload-hidden-input" onChange={handleFileSelect} />
+            <input ref={fileRef} type="file" accept=".csv,.tsv,.tab,.psv,.parquet,.pq,.json,.jsonl,.ndjson,.xlsx,.xls,.txt,.md,.npy,.npz" className="dataset-upload-hidden-input" onChange={handleFileSelect} />
             {file ? (
               <div className="dataset-upload-center-box">
                 <div className="dataset-upload-file-icon-box">
@@ -309,7 +304,18 @@ export default function DatasetUpload({ onBack, onSuccess }) {
                   {file.rows != null ? ` · ${typeof file.rows === 'number' ? `${file.rows.toLocaleString()} rows` : file.rows}` : ''}
                   {file.cols != null ? ` · ${typeof file.cols === 'number' ? `${file.cols} columns detected` : file.cols}` : ' · Inspecting format...'}
                 </p>
-                <button onClick={e => { e.stopPropagation(); setFile(null); }} className="dataset-upload-remove-btn">Remove file</button>
+                <button
+                  type="button"
+                  onClick={e => {
+                    e.stopPropagation();
+                    setFile(null);
+                    setRawFile(null);
+                    if (fileRef.current) fileRef.current.value = '';
+                  }}
+                  className="dataset-upload-remove-btn"
+                >
+                  Remove file
+                </button>
               </div>
             ) : (
               <div className="dataset-upload-center-box">
@@ -317,14 +323,14 @@ export default function DatasetUpload({ onBack, onSuccess }) {
                   <svg width="24" height="24" fill="none" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" stroke="#6B7C93" strokeWidth="1.5"/><polyline points="17,8 12,3 7,8" stroke="#6B7C93" strokeWidth="1.5"/><line x1="12" y1="3" x2="12" y2="15" stroke="#6B7C93" strokeWidth="1.5"/></svg>
                 </div>
                 <p className="dataset-upload-prompt-text">Drop your file here, or click to browse</p>
-                <p className="dataset-upload-prompt-sub">CSV, Parquet, JSON, JSONL, XLSX — up to 50 GB</p>
+                <p className="dataset-upload-prompt-sub">CSV, TSV, Parquet, JSON, JSONL, Excel (.xlsx/.xls), NumPy (.npy/.npz)</p>
               </div>
             )}
           </div>
 
           {/* Format chips */}
           <div className="dataset-upload-formats-wrap">
-            {['CSV', 'Parquet', 'JSON / JSONL', 'Excel (.xlsx)', 'HDF5'].map(fmt => (
+            {['CSV / TSV', 'Parquet', 'JSON / JSONL', 'Excel (.xlsx/.xls)', 'NumPy (.npy/.npz)'].map(fmt => (
               <span key={fmt} className="dataset-upload-format-chip">{fmt}</span>
             ))}
           </div>
@@ -371,9 +377,18 @@ export default function DatasetUpload({ onBack, onSuccess }) {
               </select>
             </div>
             <div className="dataset-upload-field-group">
-              <label className="dataset-upload-label">Version Note (V1)</label>
+              <label className="dataset-upload-label">Initial Version Label</label>
+              <input value={versionLabel} onChange={e => setVersionLabel(e.target.value)} className="dataset-upload-input" placeholder="V1" />
+            </div>
+            <div className="dataset-upload-field-group">
+              <label className="dataset-upload-label">Version Note</label>
               <input value={versionNote} onChange={e => setVersionNote(e.target.value)} className="dataset-upload-input" placeholder="Initial upload" />
             </div>
+          </div>
+
+          <div className="dataset-upload-field-group">
+            <label className="dataset-upload-label">Tags (comma-separated, optional)</label>
+            <input value={tagsInput} onChange={e => setTagsInput(e.target.value)} className="dataset-upload-input" placeholder="e.g. baseline, biomarkers, train-split" />
           </div>
 
           <div className="dataset-upload-field-group">

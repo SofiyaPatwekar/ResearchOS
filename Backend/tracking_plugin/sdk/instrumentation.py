@@ -146,6 +146,52 @@ def _wrap_tabular_loader(fmt_name: str, source_kw: str = "filepath_or_buffer"):
                         name = f"{fmt_name}_query_dataset"
                         path_str = f"<{fmt_name}>"
 
+                    profile_meta: Dict[str, Any] = {}
+                    try:
+                        import pandas as pd
+                        if isinstance(res, pd.DataFrame) and len(res) > 0 and len(res.columns) > 0:
+                            from dataset_versioning.profiler import profile_dataset
+                            profile_meta = profile_dataset(res, file_size)
+                    except Exception:
+                        # Lightweight pure-pandas fallback when SDK is installed standalone outside Backend
+                        try:
+                            if hasattr(res, "isnull") and hasattr(res, "columns") and len(res) > 0:
+                                total_r = len(res)
+                                total_c = len(res.columns)
+                                total_nulls = int(res.isnull().sum().sum())
+                                miss_pct = round((total_nulls / max(1, total_r * total_c)) * 100, 2)
+                                dup_cnt = int(res.duplicated().sum()) if hasattr(res, "duplicated") else 0
+                                dup_pct = round((dup_cnt / max(1, total_r)) * 100, 2)
+                                col_schema = []
+                                for c in list(res.columns)[:100]:
+                                    s = res[c]
+                                    dt = str(s.dtype)
+                                    ftype = "Integer" if "int" in dt else "Float" if "float" in dt else "Boolean" if "bool" in dt else "DateTime" if "datetime" in dt else "String / Categorical"
+                                    nc = int(s.isnull().sum())
+                                    col_schema.append({
+                                        "name": str(c),
+                                        "type": ftype,
+                                        "raw_type": dt,
+                                        "null_count": nc,
+                                        "null_pct": round((nc / total_r) * 100, 1),
+                                        "unique_count": int(s.nunique(dropna=True)),
+                                    })
+                                comp = max(0.0, round(100.0 - miss_pct, 1))
+                                uniq = max(0.0, round(100.0 - dup_pct, 1))
+                                q_score = max(5, min(100, int(round(comp * 0.5 + uniq * 0.5))))
+                                profile_meta = {
+                                    "quality_score": q_score,
+                                    "missing_values_pct": miss_pct,
+                                    "duplicates_pct": dup_pct,
+                                    "column_schema": col_schema,
+                                    "quality_breakdown": [
+                                        {"label": "Completeness", "metric": "Completeness", "score": comp, "status": "Good" if comp >= 90 else "Review", "issues": total_nulls, "detail": "No missing cells detected." if total_nulls == 0 else f"{total_nulls} missing cells ({miss_pct}%)."},
+                                        {"label": "Uniqueness", "metric": "Uniqueness", "score": uniq, "status": "Good" if uniq >= 90 else "Warning", "issues": dup_cnt, "detail": "All rows are unique." if dup_cnt == 0 else f"{dup_cnt} duplicate rows ({dup_pct}%)."},
+                                    ],
+                                }
+                        except Exception:
+                            pass
+
                     buffer.add_dataset_event({
                         "name": name,
                         "path": path_str,
@@ -156,6 +202,7 @@ def _wrap_tabular_loader(fmt_name: str, source_kw: str = "filepath_or_buffer"):
                         "columns": col_names,
                         "dtypes": dtypes,
                         "size_bytes": file_size,
+                        **({k: v for k, v in profile_meta.items() if k in ("quality_score", "quality_breakdown", "column_schema", "missing_values_pct", "duplicates_pct", "size_str")}),
                     })
                 except Exception as exc:
                     _debug_log(f"Data loader hook error ({fmt_name}): {exc}")

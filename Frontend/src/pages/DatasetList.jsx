@@ -4,13 +4,16 @@ import ConfirmModal from '../components/ConfirmModal';
 import './DatasetList.css';
 
 function QualityBadge({ score }) {
-  const level = score >= 90 ? 'high' : score >= 75 ? 'med' : 'low';
+  const numericScore = Math.max(0, Math.min(100, Number(score ?? 0)));
+  const level = numericScore >= 90 ? 'high' : numericScore >= 75 ? 'med' : 'low';
+  const tier = numericScore >= 90 ? 'Excellent' : numericScore >= 75 ? 'Good' : numericScore >= 60 ? 'Fair' : 'Review';
   return (
-    <div className={`datasetlist-quality-badge ${level}`}>
+    <div className={`datasetlist-quality-badge ${level}`} title={`Quality score ${numericScore}/100 (${tier})`}>
       <div className="datasetlist-quality-track">
-        <div className="datasetlist-quality-fill" style={{ width: `${score}%` }} />
+        <div className="datasetlist-quality-fill" style={{ width: `${numericScore}%` }} />
       </div>
-      <span className="datasetlist-quality-score">{score}</span>
+      <span className="datasetlist-quality-score">{numericScore}</span>
+      <span className="datasetlist-quality-tier">{tier}</span>
     </div>
   );
 }
@@ -134,11 +137,15 @@ export default function DatasetList({ onSelect, onUpload }) {
     .filter(d => filter === 'all' || d.type === filter)
     .filter(d => (d.name || '').toLowerCase().includes(search.toLowerCase()) || (d.description || d.desc || '').toLowerCase().includes(search.toLowerCase()))
     .sort((a, b) => {
-      const qA = a.quality_score ?? a.qualityScore ?? 100;
-      const qB = b.quality_score ?? b.qualityScore ?? 100;
-      const rA = a.rows_count ?? a.rows ?? 0;
-      const rB = b.rows_count ?? b.rows ?? 0;
-      return sort === 'quality' ? qB - qA : sort === 'rows' ? rB - rA : 0;
+      const qA = Number(a.quality_score ?? a.qualityScore ?? 0);
+      const qB = Number(b.quality_score ?? b.qualityScore ?? 0);
+      const rA = Number(a.rows_count ?? a.rows ?? 0);
+      const rB = Number(b.rows_count ?? b.rows ?? 0);
+      const tA = new Date(a.updated_at || a.created_at || 0).getTime();
+      const tB = new Date(b.updated_at || b.created_at || 0).getTime();
+      if (sort === 'quality') return qB - qA;
+      if (sort === 'rows') return rB - rA;
+      return tB - tA;
     });
 
   return (

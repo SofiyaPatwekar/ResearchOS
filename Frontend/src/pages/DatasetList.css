@@ -289,35 +289,38 @@
 }
 
 .datasetlist-quality-badge {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 2px 8px;
+  gap: 7px;
+  padding: 4px 10px;
   border-radius: 9999px;
+  border: 1px solid transparent;
   width: fit-content;
 }
 
 .datasetlist-quality-badge.high {
-  color: #059669;
-  background-color: #ECFDF5;
+  color: #047857;
+  background: linear-gradient(135deg, #ECFDF5 0%, #D1FAE5 100%);
+  border-color: rgba(16, 185, 129, 0.22);
 }
 
 .datasetlist-quality-badge.med {
-  color: #D97706;
-  background-color: #FFFBEB;
+  color: #B45309;
+  background: linear-gradient(135deg, #FFFBEB 0%, #FEF3C7 100%);
+  border-color: rgba(245, 158, 11, 0.24);
 }
 
 .datasetlist-quality-badge.low {
-  color: #EF4444;
-  background-color: #FEF2F2;
+  color: #DC2626;
+  background: linear-gradient(135deg, #FEF2F2 0%, #FEE2E2 100%);
+  border-color: rgba(239, 68, 68, 0.22);
 }
 
 .datasetlist-quality-track {
   position: relative;
-  width: 48px;
+  width: 44px;
   height: 6px;
-  background-color: currentColor;
-  opacity: 0.2;
+  background-color: rgba(15, 23, 42, 0.1);
   border-radius: 9999px;
   overflow: hidden;
 }
@@ -329,13 +332,20 @@
   height: 100%;
   border-radius: 9999px;
   background-color: currentColor;
+  transition: width 0.35s ease;
 }
 
 .datasetlist-quality-score {
   font-size: 11.5px;
-  font-weight: 600;
+  font-weight: 700;
   font-family: 'DM Mono', monospace;
   font-variant-numeric: tabular-nums;
+}
+
+.datasetlist-quality-tier {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
 }
 
 .datasetlist-time-cell {

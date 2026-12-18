@@ -52,6 +52,12 @@
   margin: 2px 0 0 0;
 }
 
+.version-comp-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .version-comp-export-btn {
   display: flex;
   align-items: center;
@@ -70,6 +76,18 @@
 .version-comp-export-btn:hover {
   border-color: rgba(15, 157, 138, 0.4);
   color: #0F9D8A;
+}
+
+.version-comp-export-btn.primary {
+  background: #0F9D8A;
+  border-color: #0F9D8A;
+  color: #ffffff;
+}
+
+.version-comp-export-btn.primary:hover {
+  background: #0D8A78;
+  border-color: #0D8A78;
+  color: #ffffff;
 }
 
 /* Selectors grid */
@@ -458,6 +476,38 @@
   margin: 0;
 }
 
+.version-comp-type-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.version-comp-type-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  background: #F8FAFC;
+  border: 1px solid #E2E8F0;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.version-comp-type-col {
+  font-family: 'DM Mono', monospace;
+  font-weight: 500;
+  color: #0B1220;
+}
+
+.version-comp-type-diff {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #475569;
+  font-family: 'DM Mono', monospace;
+  font-size: 11px;
+}
+
 /* PCA Drift */
 .version-comp-drift-list {
   display: flex;
@@ -510,10 +560,19 @@
   background: #CBD5E0;
 }
 
+.version-comp-drift-threshold {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 1.5px dashed #94A3B8;
+  z-index: 2;
+}
+
 .version-comp-drift-bar {
   position: absolute;
-  top: 4px;
-  bottom: 4px;
+  top: 3px;
+  bottom: 3px;
   border-radius: 9999px;
   transition: all 0.5s ease;
 }
