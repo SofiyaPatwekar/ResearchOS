@@ -330,3 +330,152 @@
   opacity: 0.4;
   cursor: not-allowed;
 }
+
+/* ---------- UI polish ---------- */
+.copilot-messages-area { background: #F7F9FC; }
+@keyframes copilot-rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.copilot-msg-row { animation: copilot-rise 0.25s ease both; }
+
+/* Header */
+.copilot-header-actions { display: flex; align-items: center; gap: 10px; }
+.copilot-scope {
+  display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 12px;
+  background: #F1F5F9; border: 1px solid #E2E8F0; border-radius: 9999px;
+  font-size: 11.5px; color: #64748B;
+}
+.copilot-scope .copilot-project-select {
+  border: none; background: transparent; padding: 5px 4px; font-size: 12.5px; font-weight: 600;
+  color: #0B1220; max-width: 200px; outline: none; cursor: pointer;
+}
+.copilot-newchat {
+  display: flex; align-items: center; gap: 6px; padding: 7px 12px; font-size: 12px; font-weight: 500;
+  background: #fff; color: #0F9D8A; border: 1px solid #BFE9E3; border-radius: 9999px; cursor: pointer;
+  transition: background 0.15s ease;
+}
+.copilot-newchat:hover:not(:disabled) { background: #E6F7F5; }
+.copilot-newchat:disabled { opacity: 0.4; cursor: not-allowed; }
+
+/* Welcome screen */
+.copilot-hero { text-align: center; padding: 36px 8px 8px; }
+.copilot-hero-mark {
+  width: 56px; height: 56px; margin: 0 auto 14px; border-radius: 18px;
+  background: linear-gradient(135deg, #0F9D8A 0%, #22C7D6 100%);
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 8px 24px rgba(15, 157, 138, 0.25);
+}
+.copilot-hero-title { font-size: 20px; font-weight: 600; color: #0B1220; margin: 0; }
+.copilot-hero-sub { font-size: 13px; color: #6B7C93; max-width: 520px; margin: 8px auto 22px; line-height: 1.6; }
+.copilot-starters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; text-align: left; }
+.copilot-starter {
+  display: flex; gap: 12px; padding: 14px; background: #fff; border: 1px solid #E2E8F0; border-radius: 14px;
+  cursor: pointer; font-family: inherit; text-align: left;
+  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.copilot-starter:hover { transform: translateY(-2px); border-color: rgba(15, 157, 138, 0.55); box-shadow: 0 6px 18px rgba(11, 18, 32, 0.07); }
+.copilot-starter-icon {
+  width: 34px; height: 34px; flex-shrink: 0; border-radius: 10px; background: #E6F7F5; color: #0F9D8A;
+  display: flex; align-items: center; justify-content: center;
+}
+.copilot-starter-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.copilot-starter-text strong { font-size: 13px; font-weight: 600; color: #0B1220; }
+.copilot-starter-text small { font-size: 11.5px; color: #6B7C93; }
+.copilot-starter-text em { font-size: 11.5px; font-style: normal; color: #94A3B8; margin-top: 4px; line-height: 1.4; }
+
+/* Answers */
+.copilot-msg-bubble.assistant { color: #1E293B; }
+.copilot-table-wrap { overflow-x: auto; margin: 8px 0 4px; border: 1px solid #E2E8F0; border-radius: 10px; }
+.copilot-table { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+.copilot-table th {
+  text-align: left; padding: 8px 12px; background: #F1F5F9; color: #475569; font-weight: 600;
+  font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; border-bottom: 1px solid #E2E8F0;
+}
+.copilot-table td { padding: 8px 12px; border-bottom: 1px solid #EEF2F7; color: #1E293B; }
+.copilot-table tr:last-child td { border-bottom: none; }
+
+.copilot-caveats { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.copilot-caveat {
+  display: flex; gap: 8px; align-items: flex-start; padding: 7px 10px; font-size: 12px; line-height: 1.45;
+  background: #FFFBEB; border: 1px solid #FDE68A; border-radius: 8px; color: #92400E;
+}
+.copilot-caveat svg { flex-shrink: 0; margin-top: 2px; }
+
+.copilot-evidence { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 12px; }
+.copilot-evidence-lbl { font-size: 11px; color: #94A3B8; margin-right: 2px; }
+.copilot-chip {
+  font-size: 11px; font-weight: 500; padding: 3px 9px; border-radius: 9999px;
+  background: #E6F7F5; color: #0B7A6B; border: 1px solid #C5ECE6;
+}
+.copilot-chip.muted { background: #F1F5F9; color: #64748B; border-color: #E2E8F0; }
+
+.copilot-msg-meta { display: flex; align-items: center; gap: 10px; margin-top: 4px; padding: 0 4px; }
+.copilot-msg-meta .copilot-msg-time { margin: 0; padding: 0; }
+.copilot-copy {
+  font-size: 10.5px; color: #94A3B8; background: none; border: none; padding: 0; cursor: pointer; font-family: inherit;
+  opacity: 0; transition: opacity 0.15s ease, color 0.15s ease;
+}
+.copilot-msg-bubble-wrap:hover .copilot-copy, .copilot-copy:focus-visible { opacity: 1; }
+.copilot-copy:hover { color: #0F9D8A; }
+
+/* Waiting */
+.copilot-typing-text { font-size: 12px; color: #6B7C93; margin-left: 6px; }
+
+/* Input */
+.copilot-input-inner { align-items: flex-end; }
+.copilot-input-field { resize: none; font-family: inherit; line-height: 1.5; max-height: 132px; overflow-y: auto; }
+.copilot-input-hint { max-width: 896px; margin: 6px auto 0; font-size: 10.5px; color: #A0AEBF; }
+
+@media (max-width: 640px) {
+  .copilot-starters { grid-template-columns: 1fr; }
+  .copilot-header-inner { flex-wrap: wrap; }
+  .copilot-header-actions { width: 100%; }
+}
+
+/* ---------- Motion ---------- */
+.copilot-container { position: relative; overflow: hidden; background: #F7F9FC; }
+.copilot-messages-area { background: transparent; position: relative; z-index: 1; }
+.copilot-header, .copilot-input-bar { position: relative; z-index: 2; }
+
+.copilot-bg { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 0; }
+.copilot-orb { position: absolute; border-radius: 50%; filter: blur(70px); will-change: transform; }
+.orb-a { width: 420px; height: 420px; background: #22C7D6; opacity: 0.38; top: -120px; left: -90px; animation: orb-a 18s ease-in-out infinite alternate; }
+.orb-b { width: 380px; height: 380px; background: #0F9D8A; opacity: 0.28; bottom: -140px; right: -70px; animation: orb-b 22s ease-in-out infinite alternate; }
+.orb-c { width: 300px; height: 300px; background: #A78BFA; opacity: 0.2; top: 38%; left: 58%; animation: orb-c 26s ease-in-out infinite alternate; }
+@keyframes orb-a { to { transform: translate(180px, 120px) scale(1.15); } }
+@keyframes orb-b { to { transform: translate(-200px, -90px) scale(1.2); } }
+@keyframes orb-c { to { transform: translate(-160px, 110px) scale(0.85); } }
+
+.copilot-hero-title {
+  background: linear-gradient(90deg, #0B1220 0%, #0F9D8A 35%, #22C7D6 50%, #0F9D8A 65%, #0B1220 100%);
+  background-size: 250% 100%; -webkit-background-clip: text; background-clip: text;
+  -webkit-text-fill-color: transparent; color: transparent;
+  animation: copilot-shimmer 7s linear infinite;
+}
+@keyframes copilot-shimmer { from { background-position: 150% 0; } to { background-position: -100% 0; } }
+
+.copilot-hero-mark { position: relative; animation: copilot-float 4s ease-in-out infinite; }
+.copilot-hero-mark::after {
+  content: ''; position: absolute; inset: 0; border-radius: inherit; border: 2px solid #22C7D6;
+  animation: copilot-ring 2.6s ease-out infinite;
+}
+@keyframes copilot-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
+@keyframes copilot-ring { from { transform: scale(1); opacity: 0.55; } to { transform: scale(1.75); opacity: 0; } }
+
+.copilot-starter { animation: copilot-rise 0.55s ease backwards; }
+.copilot-starter:nth-child(1) { animation-delay: 0.10s; }
+.copilot-starter:nth-child(2) { animation-delay: 0.18s; }
+.copilot-starter:nth-child(3) { animation-delay: 0.26s; }
+.copilot-starter:nth-child(4) { animation-delay: 0.34s; }
+.copilot-hero-mark, .copilot-hero-title, .copilot-hero-sub { animation-fill-mode: backwards; }
+
+.copilot-typing-text {
+  background: linear-gradient(90deg, #94A3B8 0%, #0F9D8A 50%, #94A3B8 100%); background-size: 200% 100%;
+  -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; color: transparent;
+  animation: copilot-shimmer 2.2s linear infinite;
+}
+.copilot-send-btn:not(:disabled) { animation: copilot-glow 3s ease-in-out infinite; }
+@keyframes copilot-glow { 0%, 100% { box-shadow: 0 0 0 0 rgba(15, 157, 138, 0); } 50% { box-shadow: 0 0 14px 2px rgba(34, 199, 214, 0.45); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .copilot-orb, .copilot-hero-title, .copilot-hero-mark, .copilot-hero-mark::after, .copilot-starter,
+  .copilot-typing-text, .copilot-send-btn, .copilot-msg-row { animation: none !important; }
+}

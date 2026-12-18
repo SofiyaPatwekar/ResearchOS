@@ -1,0 +1,26 @@
+.copilot-project-select { border: 1px solid #D5DCE6; border-radius: 8px; padding: 6px 10px; font-size: 13px; background: #fff; color: #0B1220; max-width: 240px; }
+.copilot-steps { margin-top: 10px; border-top: 1px solid #E5EAF1; padding-top: 8px; font-size: 12.5px; color: #475569; }
+.copilot-steps > summary { cursor: pointer; font-weight: 600; color: #0F9D8A; }
+.copilot-step { margin-top: 8px; padding: 8px 10px; background: #F6F8FB; border-radius: 8px; }
+.copilot-step-head { font-weight: 600; color: #0B1220; }
+.copilot-step-thought { margin: 4px 0 0; font-style: italic; }
+.copilot-step-pre { margin: 6px 0 0; padding: 6px 8px; background: #fff; border: 1px solid #E5EAF1; border-radius: 6px; white-space: pre-wrap; word-break: break-word; font-size: 12px; max-height: 220px; overflow: auto; }
+.copilot-step details { margin-top: 6px; }
+.copilot-step summary { cursor: pointer; }
+.copilot-msg-bubble.assistant.failed { border-color: #F59E0B; }
+
+.copilot-graph { margin-top: 12px; padding: 8px 10px; background: #F6F8FB; border: 1px solid #E5EAF1; border-radius: 10px; }
+.copilot-graph-title { font-size: 12px; font-weight: 600; color: #0F9D8A; margin-bottom: 4px; }
+.copilot-graph-scroll { overflow-x: auto; }
+.copilot-graph-edge { fill: none; stroke: #94A3B8; stroke-width: 1.5; }
+.copilot-graph-edge-label { font-size: 10px; fill: #64748B; }
+.copilot-graph-node { fill: #fff; stroke: #CBD5E1; stroke-width: 1.2; }
+.copilot-graph-node.experiment { fill: #E7F6F3; stroke: #0F9D8A; }
+.copilot-graph-node.focus { fill: #0F9D8A; stroke: #0B7A6B; }
+.copilot-graph-label { font-size: 11.5px; fill: #0B1220; pointer-events: none; }
+.copilot-graph-node.focus + .copilot-graph-label { fill: #fff; font-weight: 600; }
+
+.copilot-table-wrap { margin-top: 8px; overflow-x: auto; }
+.copilot-table { border-collapse: collapse; font-size: 13px; }
+.copilot-table th, .copilot-table td { border: 1px solid #E5EAF1; padding: 4px 10px; text-align: left; }
+.copilot-table th { background: #F6F8FB; font-weight: 600; }

@@ -1,87 +1,270 @@
 import { useState, useRef, useEffect } from 'react';
 import './Copilot.css';
+import './CopilotSteps.css';
+import { fetchProjects } from '../lib/api';
+import { askCopilot } from '../lib/copilotApi';
 
-const SUGGESTIONS = [
-  'Which dataset version gave the highest accuracy?',
-  'What changed between Dataset V2 and V3?',
-  'Which experiments used learning rate 0.01?',
-  'Why did accuracy drop?',
-  'Which preprocessing steps were used?',
+const ALL = '__all__';
+
+// Edit these to match your own data. Each card sends its question when clicked.
+const ICONS = {
+  best: 'M8 1.5l1.9 3.9 4.3.6-3.1 3 .7 4.3L8 11.3 4.2 13.3l.7-4.3-3.1-3 4.3-.6z',
+  why: 'M8 2v4M8 10v4M2 8h4M10 8h4',
+  notes: 'M4 2h6l3 3v9H4zM10 2v3h3',
+  numbers: 'M3 13V8M8 13V3M13 13V6',
+  projects: 'M2 6l6-3 6 3-6 3zM2 10l6 3 6-3',
+};
+const STARTERS = [
+  { icon: 'best', title: 'Find the best run', hint: 'Highest accuracy, best model', q: 'Which experiment has the highest accuracy?' },
+  { icon: 'why', title: 'Explain a result', hint: 'Why one run beat another', q: 'Why did Experiment 25 perform better than Experiment 20?' },
+  { icon: 'notes', title: 'Search my notes', hint: 'Dataset notes and run logs', q: 'What did we note about noisy samples?' },
+  { icon: 'numbers', title: 'Crunch the numbers', hint: 'Averages, counts, rankings', q: 'What is the average accuracy per dataset version?' },
 ];
+const COMPARE_PROJECTS = { icon: 'projects', title: 'Compare projects', hint: 'Which one performs best', q: 'Which project performs best?' };
+
+const nowLabel = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
 const INITIAL = [
   {
     role: 'assistant',
-    content: "Hi Alex! I'm your Research Copilot. I have full context of your datasets, experiments, and research lineage. Ask me anything about your workspace.\n\nYou have **6 datasets**, **8 experiments**, and your best result is **94.2% accuracy** (BERT-Large on PubMed-2024 V4).",
-    time: 'Just now',
+    content: "Hi! I'm your Research Copilot. Pick a project above and ask about its experiments, dataset versions, notes and lineage. Every answer shows the records it came from.",
+    time: nowLabel(),
   },
 ];
 
-function parseMarkdown(text) {
-  return text.split('\n').map((line, i) => {
-    const parts = line.split(/(\*\*[^*]+\*\*)/g);
-    return (
-      <p key={i} style={i > 0 ? { marginTop: '6px' } : { margin: 0 }}>
-        {parts.map((p, j) =>
-          p.startsWith('**') && p.endsWith('**')
-            ? <strong key={j} style={{ fontWeight: 600, color: '#0B1220' }}>{p.slice(2, -2)}</strong>
-            : p
-        )}
-      </p>
-    );
+function inline(text) {
+  return text.split(/(\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/g).map((p, j) => {
+    if (p.length > 4 && p.startsWith('**') && p.endsWith('**')) return <strong key={j} style={{ fontWeight: 600, color: '#0B1220' }}>{p.slice(2, -2)}</strong>;
+    if (p.length > 2 && p.startsWith('*') && p.endsWith('*')) return <em key={j}>{p.slice(1, -1)}</em>;
+    return p;
   });
 }
 
-function CardBlock({ card }) {
-  const colors = {
-    dataset:    { bg: '#E6F7F5', border: '#0F9D8A', label: 'Dataset',    icon: '📦' },
-    experiment: { bg: '#EDE9FE', border: '#7C3AED', label: 'Experiment', icon: '🧪' },
-    lineage:    { bg: '#DBEAFE', border: '#3B82F6', label: 'Lineage',    icon: '🔗' },
-    insight:    { bg: '#FEF3C7', border: '#D97706', label: 'Insight',    icon: '💡' },
-  };
-  const c = colors[card.type] || colors.dataset;
+const isTableRow = line => /^\s*\|.*\|\s*$/.test(line);
+const isDivider = line => /^\s*\|[\s|:-]+\|\s*$/.test(line);
+const cells = line => line.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+
+// Paragraphs, bullets, **bold**, *italic* and simple | tables |.
+function parseMarkdown(text) {
+  const lines = text.split('\n'), out = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (isTableRow(lines[i]) && lines[i + 1] && isDivider(lines[i + 1])) {
+      const head = cells(lines[i]), body = [];
+      i += 2;
+      while (i < lines.length && isTableRow(lines[i])) body.push(cells(lines[i++]));
+      i--;
+      out.push(
+        <div key={`t${i}`} className="copilot-table-wrap">
+          <table className="copilot-table">
+            <thead><tr>{head.map((h, j) => <th key={j}>{inline(h)}</th>)}</tr></thead>
+            <tbody>{body.map((r, k) => <tr key={k}>{r.map((c, j) => <td key={j}>{inline(c)}</td>)}</tr>)}</tbody>
+          </table>
+        </div>);
+      continue;
+    }
+    if (!lines[i].trim() && out.length) continue;        // blank lines only separate blocks
+    out.push(<p key={i} style={out.length ? { marginTop: '6px' } : { margin: 0 }}>{inline(lines[i].replace(/^\s*[*-]\s+/, '• '))}</p>);
+  }
+  return out;
+}
+
+const BOX_W = 100, BOX_H = 34, GAP_X = 84, GAP_Y = 22;
+const short = (text, n) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
+
+// Left-to-right layers: a node sits one column after the furthest-back node that feeds it.
+function layoutGraph(graph) {
+  const depth = Object.fromEntries(graph.nodes.map(n => [n.id, 0]));
+  for (let i = 0; i < graph.nodes.length; i++) {
+    graph.edges.forEach(e => { depth[e.to] = Math.max(depth[e.to], depth[e.from] + 1); });
+  }
+  const layers = {};
+  graph.nodes.forEach(n => { (layers[Math.min(depth[n.id], graph.nodes.length)] ||= []).push(n); });
+  const pos = {};
+  Object.entries(layers).forEach(([d, list]) => list.forEach((n, row) => {
+    pos[n.id] = { x: 8 + d * (BOX_W + GAP_X), y: 8 + row * (BOX_H + GAP_Y) };
+  }));
+  const columns = Object.keys(layers).length;
+  const rows = Math.max(...Object.values(layers).map(l => l.length));
+  return { pos, width: 16 + columns * BOX_W + (columns - 1) * GAP_X, height: 16 + rows * BOX_H + (rows - 1) * GAP_Y };
+}
+
+function LineageGraph({ graph }) {
+  if (!graph?.nodes?.length || !graph?.edges?.length) return null;
+  const { pos, width, height } = layoutGraph(graph);
+  const byId = Object.fromEntries(graph.nodes.map(n => [n.id, n]));
   return (
-    <div className="copilot-card-block" style={{ borderColor: c.border }}>
-      <div className="copilot-card-hdr" style={{ backgroundColor: c.bg, color: c.border }}>
-        <span>{c.icon}</span>{c.label}: {card.title}
-      </div>
-      <div className="copilot-card-grid">
-        {card.items.map((it, i) => (
-          <div key={i} className="copilot-card-item">
-            <span className="copilot-card-lbl">{it.label}:</span>
-            <span className="copilot-card-val">{it.value}</span>
-          </div>
-        ))}
+    <div className="copilot-graph">
+      <div className="copilot-graph-title">Lineage</div>
+      <div className="copilot-graph-scroll">
+        <svg viewBox={`0 0 ${width} ${height}`} style={{ width: '100%', maxWidth: width, height: 'auto' }} role="img" aria-label="Lineage graph">
+          <defs>
+            <marker id="lg-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <path d="M0,0 L8,4 L0,8 z" fill="#94A3B8" />
+            </marker>
+          </defs>
+          {graph.edges.map((e, i) => {
+            const a = pos[e.from], b = pos[e.to];
+            if (!a || !b) return null;
+            const x1 = a.x + BOX_W, y1 = a.y + BOX_H / 2, x2 = b.x, y2 = b.y + BOX_H / 2, mid = (x1 + x2) / 2;
+            return (
+              <g key={i}>
+                <path d={`M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}`} className="copilot-graph-edge" markerEnd="url(#lg-arrow)" />
+                {e.label && <text x={mid} y={(y1 + y2) / 2 - 6} className="copilot-graph-edge-label" textAnchor="middle">{short(e.label, 14)}<title>{e.label}</title></text>}
+              </g>
+            );
+          })}
+          {graph.nodes.map(n => (
+            <g key={n.id} transform={`translate(${pos[n.id].x},${pos[n.id].y})`}>
+              <rect width={BOX_W} height={BOX_H} rx="8" className={`copilot-graph-node ${n.kind}${n.focus ? ' focus' : ''}`} />
+              <text x={BOX_W / 2} y={BOX_H / 2 + 4} textAnchor="middle" className="copilot-graph-label">{short(byId[n.id].id, 15)}<title>{n.id}</title></text>
+            </g>
+          ))}
+        </svg>
       </div>
     </div>
   );
 }
 
+function Steps({ trace }) {
+  if (!trace?.length) return null;
+  return (
+    <details className="copilot-steps">
+      <summary>How I got this · {trace.length} step{trace.length > 1 ? 's' : ''}</summary>
+      {trace.map((step, i) => (
+        <div key={i} className="copilot-step">
+          <div className="copilot-step-head">{i + 1}. {step.action}</div>
+          {step.thought && <p className="copilot-step-thought">{step.thought}</p>}
+          <pre className="copilot-step-pre">
+            {step.action === 'query_database' && step.input?.sql ? step.input.sql : JSON.stringify(step.input)}
+          </pre>
+          <details>
+            <summary>Records returned</summary>
+            <pre className="copilot-step-pre">{JSON.stringify(step.observation, null, 2)}</pre>
+          </details>
+        </div>
+      ))}
+    </details>
+  );
+}
+
+const TOOL_LABEL = {
+  best_experiment: 'Experiments', find_experiments: 'Experiments', list_experiments: 'Experiments',
+  compare_experiments: 'Experiments', compare_versions: 'Dataset versions', trace_lineage: 'Lineage',
+  query_database: 'SQL', search_notes: 'Notes', project_overview: 'Projects',
+};
+
+function recordCount(obs) {
+  if (!obs || obs.ok === false) return 0;
+  if (obs.first && obs.second) return 2;
+  return (obs.rows || obs.matches || obs.experiments || obs.best || obs.steps || obs.projects || []).length;
+}
+
+// What an answer was built from, read straight from the steps the server returned.
+function evidenceOf(trace = []) {
+  return {
+    sources: [...new Set(trace.map(s => TOOL_LABEL[s.action]).filter(Boolean))],
+    records: trace.reduce((n, s) => n + recordCount(s.observation), 0),
+  };
+}
+
+function caveatsOf(trace = []) {
+  const all = trace.flatMap(s => s.observation?.warnings || []).filter(w => typeof w === 'string');
+  return [...new Set(all)].slice(0, 3);
+}
+
+const BotMark = ({ size = 14 }) => (
+  <svg width={size} height={size} fill="none" viewBox="0 0 14 14">
+    <path d="M7 1.5C4.52 1.5 2.5 3.52 2.5 6c0 2.17 1.4 4 3.33 4.67L7 11.75l1.17-1.08A4.5 4.5 0 0011.5 6c0-2.48-2.02-4.5-4.5-4.5z" fill="white"/>
+  </svg>
+);
+
 export default function Copilot() {
   const [messages, setMessages] = useState(INITIAL);
+  const historyStart = useRef(1);   // index 0 is the greeting
   const [input, setInput] = useState('');
   const [typing, setTyping] = useState(false);
+  const [seconds, setSeconds] = useState(0);
+  const [copied, setCopied] = useState(-1);
+  const [projects, setProjects] = useState([]);
+  const [projectId, setProjectId] = useState('');
   const bottomRef = useRef(null);
+  const boxRef = useRef(null);
+
+  useEffect(() => {
+    fetchProjects().then(list => {
+      setProjects(list);
+      if (list.length) setProjectId(prev => prev || list[0].id);
+    });
+  }, []);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, typing]);
 
-  function send(text) {
-    if (!text.trim() || typing) return;
-    setMessages(prev => [...prev, { role: 'user', content: text, time: 'Just now' }]);
-    setInput('');
-    setTyping(true);
-    setTimeout(() => {
-      setTyping(false);
-      setMessages(prev => [...prev, { role: 'assistant', time: 'Just now', ...getReply(text) }]);
-    }, 1200 + Math.random() * 400);
+  useEffect(() => {                       // how long the current question has been running
+    if (!typing) return undefined;
+    setSeconds(0);
+    const timer = setInterval(() => setSeconds(n => n + 1), 1000);
+    return () => clearInterval(timer);
+  }, [typing]);
+
+  useEffect(() => {                       // the input grows with what you type, up to about 5 lines
+    const box = boxRef.current;
+    if (!box) return;
+    box.style.height = 'auto';
+    box.style.height = `${Math.min(box.scrollHeight, 132)}px`;
+  }, [input]);
+
+  // Earlier messages for context. A new project (or "All my projects") starts a fresh context.
+  function recentHistory() {
+    return messages.slice(historyStart.current).filter(m => !m.failed && m.content)
+      .slice(-6).map(m => ({ role: m.role, content: m.content }));
   }
 
-  const showSuggestions = messages.length <= 1;
+  async function send(text) {
+    if (!text.trim() || typing) return;
+    setMessages(prev => [...prev, { role: 'user', content: text, time: nowLabel() }]);
+    setInput('');
+    if (!projectId) {
+      setMessages(prev => [...prev, { role: 'assistant', time: nowLabel(), failed: true,
+        content: 'Please create a project first, or choose "All my projects".' }]);
+      return;
+    }
+    setTyping(true);
+    const result = await askCopilot(projectId === ALL ? null : projectId, text, recentHistory());
+    setTyping(false);
+    setMessages(prev => [...prev, {
+      role: 'assistant', time: nowLabel(), content: result.answer || 'No answer was returned.',
+      trace: result.trace, graph: result.graph, failed: !result.ok,
+    }]);
+  }
+
+  function newChat() {
+    historyStart.current = 1;
+    setMessages([{ ...INITIAL[0], time: nowLabel() }]);
+    setInput('');
+  }
+
+  async function copy(index, text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(index);
+      setTimeout(() => setCopied(c => (c === index ? -1 : c)), 1500);
+    } catch { /* clipboard can be blocked; nothing to do */ }
+  }
+
+  const isEmpty = messages.length <= 1;
+  const everything = projectId === ALL;
+  const scopeName = everything ? 'all your projects' : (projects.find(p => p.id === projectId)?.name || 'your project');
+  const starters = everything ? [...STARTERS.slice(0, 3), COMPARE_PROJECTS] : STARTERS;
 
   return (
     <div className="copilot-container">
+      {/* Soft moving colour behind the chat (decoration only) */}
+      <div className="copilot-bg" aria-hidden="true">
+        <span className="copilot-orb orb-a" /><span className="copilot-orb orb-b" /><span className="copilot-orb orb-c" />
+      </div>
+
       {/* Header */}
       <div className="copilot-header">
         <div className="copilot-header-inner">
@@ -93,14 +276,22 @@ export default function Copilot() {
           </div>
           <div className="copilot-title-info">
             <h1 className="copilot-title">Research Copilot</h1>
-            <p className="copilot-subtitle">AI-powered assistant with full workspace context</p>
+            <p className="copilot-subtitle">Answering about {scopeName}, with the evidence shown</p>
           </div>
-          <div className="copilot-stats-right">
-            <span className="copilot-stats-text">6 datasets · 8 experiments · 1 project</span>
-            <div className="copilot-context-badge">
-              <div className="copilot-context-dot animate-pulse" />
-              Context loaded
-            </div>
+          <div className="copilot-header-actions">
+            <label className="copilot-scope">
+              <span>Scope</span>
+              <select className="copilot-project-select" value={projectId}
+                onChange={e => { historyStart.current = messages.length; setProjectId(e.target.value); }} aria-label="Project">
+                {projects.length === 0 && <option value="">No projects</option>}
+                {projects.length > 0 && <option value={ALL}>All my projects</option>}
+                {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </label>
+            <button className="copilot-newchat" onClick={newChat} disabled={isEmpty || typing} title="Clear this conversation">
+              <svg width="13" height="13" fill="none" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/></svg>
+              New chat
+            </button>
           </div>
         </div>
       </div>
@@ -108,37 +299,88 @@ export default function Copilot() {
       {/* Messages */}
       <div className="copilot-messages-area">
         <div className="copilot-messages-inner">
-          {messages.map((msg, i) => (
-            <div key={i} className={`copilot-msg-row ${msg.role}`}>
-              {msg.role === 'assistant' && (
-                <div className="copilot-bot-avatar">
-                  <svg width="14" height="14" fill="none" viewBox="0 0 14 14">
-                    <path d="M7 1.5C4.52 1.5 2.5 3.52 2.5 6c0 2.17 1.4 4 3.33 4.67L7 11.75l1.17-1.08A4.5 4.5 0 0011.5 6c0-2.48-2.02-4.5-4.5-4.5z" fill="white"/>
-                  </svg>
-                </div>
-              )}
-              <div className={`copilot-msg-bubble-wrap ${msg.role}`}>
-                <div className={`copilot-msg-bubble ${msg.role}`}>
-                  {parseMarkdown(msg.content)}
-                  {msg.cards?.map((card, ci) => <CardBlock key={ci} card={card} />)}
-                </div>
-                <p className="copilot-msg-time">{msg.time}</p>
+          {isEmpty && (
+            <div className="copilot-hero">
+              <div className="copilot-hero-mark"><BotMark size={26} /></div>
+              <h2 className="copilot-hero-title">What would you like to know?</h2>
+              <p className="copilot-hero-sub">
+                I answer from {scopeName}: experiments, dataset versions, notes and lineage.
+                Every answer shows the records it came from.
+              </p>
+              <div className="copilot-starters">
+                {starters.map(item => (
+                  <button key={item.title} className="copilot-starter" onClick={() => send(item.q)}>
+                    <span className="copilot-starter-icon">
+                      <svg width="16" height="16" fill="none" viewBox="0 0 16 16">
+                        <path d={ICONS[item.icon]} stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/>
+                      </svg>
+                    </span>
+                    <span className="copilot-starter-text">
+                      <strong>{item.title}</strong>
+                      <small>{item.hint}</small>
+                      <em>{item.q}</em>
+                    </span>
+                  </button>
+                ))}
               </div>
             </div>
-          ))}
+          )}
+
+          {messages.map((msg, i) => {
+            if (i === 0) return null;                      // the greeting is replaced by the welcome screen
+            const answer = msg.role === 'assistant' && !msg.failed;
+            const { sources, records } = answer ? evidenceOf(msg.trace) : { sources: [], records: 0 };
+            const caveats = answer ? caveatsOf(msg.trace) : [];
+            return (
+              <div key={i} className={`copilot-msg-row ${msg.role}`}>
+                {msg.role === 'assistant' && <div className="copilot-bot-avatar"><BotMark /></div>}
+                <div className={`copilot-msg-bubble-wrap ${msg.role}`}>
+                  <div className={`copilot-msg-bubble ${msg.role}${msg.failed ? ' failed' : ''}`}>
+                    {parseMarkdown(msg.content)}
+                    {caveats.length > 0 && (
+                      <div className="copilot-caveats">
+                        {caveats.map(c => (
+                          <div key={c} className="copilot-caveat">
+                            <svg width="13" height="13" fill="none" viewBox="0 0 16 16"><path d="M8 2l6.5 11.5h-13zM8 6.5v3M8 11.5v.1" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/></svg>
+                            <span>{c}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <LineageGraph graph={msg.graph} />
+                    {sources.length > 0 && (
+                      <div className="copilot-evidence">
+                        <span className="copilot-evidence-lbl">Based on</span>
+                        {sources.map(src => <span key={src} className="copilot-chip">{src}</span>)}
+                        {records > 0 && <span className="copilot-chip muted">{records} record{records > 1 ? 's' : ''}</span>}
+                      </div>
+                    )}
+                    <Steps trace={msg.trace} />
+                  </div>
+                  <div className="copilot-msg-meta">
+                    <span className="copilot-msg-time">{msg.time}</span>
+                    {answer && (
+                      <button className="copilot-copy" onClick={() => copy(i, msg.content)}>
+                        {copied === i ? 'Copied' : 'Copy'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
 
           {typing && (
             <div className="copilot-msg-row assistant">
-              <div className="copilot-bot-avatar">
-                <svg width="14" height="14" fill="none" viewBox="0 0 14 14">
-                  <path d="M7 1.5C4.52 1.5 2.5 3.52 2.5 6c0 2.17 1.4 4 3.33 4.67L7 11.75l1.17-1.08A4.5 4.5 0 0011.5 6c0-2.48-2.02-4.5-4.5-4.5z" fill="white"/>
-                </svg>
-              </div>
+              <div className="copilot-bot-avatar"><BotMark /></div>
               <div className="copilot-typing-bubble">
                 <div className="copilot-typing-dots">
                   {[0, 150, 300].map(d => (
                     <div key={d} className="copilot-typing-dot animate-bounce" style={{ animationDelay: `${d}ms` }} />
                   ))}
+                  <span className="copilot-typing-text">
+                    {seconds < 20 ? 'Looking through your records…' : 'Still working. The model can be slow when it is busy.'} {seconds}s
+                  </span>
                 </div>
               </div>
             </div>
@@ -147,31 +389,15 @@ export default function Copilot() {
         </div>
       </div>
 
-      {/* Suggestions */}
-      {showSuggestions && (
-        <div className="copilot-suggestions-bar">
-          <p className="copilot-suggestions-lbl">Try asking:</p>
-          <div className="copilot-suggestions-chips">
-            {SUGGESTIONS.map((s, i) => (
-              <button
-                key={i}
-                onClick={() => send(s)}
-                className="copilot-suggestion-chip"
-              >
-                {s}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
       {/* Input */}
       <div className="copilot-input-bar">
         <div className="copilot-input-inner">
-          <input
+          <textarea
+            ref={boxRef}
+            rows={1}
             value={input}
             onChange={e => setInput(e.target.value)}
-            onKeyDown={e => e.key === 'Enter' && !e.shiftKey && send(input)}
+            onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(input); } }}
             placeholder="Ask about datasets, experiments, lineage, accuracy, preprocessing..."
             className="copilot-input-field"
           />
@@ -179,169 +405,15 @@ export default function Copilot() {
             onClick={() => send(input)}
             disabled={!input.trim() || typing}
             className="copilot-send-btn"
+            aria-label="Send"
           >
             <svg width="16" height="16" fill="none" viewBox="0 0 16 16">
               <path d="M2 8L14 2L8 14L7 9L2 8Z" stroke="white" strokeWidth="1.5" strokeLinejoin="round" fill="white"/>
             </svg>
           </button>
         </div>
+        <p className="copilot-input-hint">Enter to send · Shift+Enter for a new line</p>
       </div>
     </div>
   );
-}
-
-function getReply(query) {
-  const q = query.toLowerCase();
-
-  if (q.includes('highest accuracy') || (q.includes('dataset version') && q.includes('accuracy'))) {
-    return {
-      content: "**PubMed-2024 V4** produced the highest accuracy across all experiments — **94.2%** with BERT-Large fine-tuning (Experiment #5).\n\nHere's the accuracy by dataset version:",
-      cards: [
-        {
-          type: 'dataset',
-          title: 'PubMed-2024 Version Comparison',
-          items: [
-            { label: 'V1', value: '89.4% (BERT-Base, exp-007)' },
-            { label: 'V2', value: '90.1% (BERT-Base, exp-002)' },
-            { label: 'V3', value: '92.7% (RoBERTa-Large, exp-008)' },
-            { label: 'V4 ★', value: '94.2% (BERT-Large, exp-001)' },
-          ],
-        },
-        {
-          type: 'insight',
-          title: 'Key factor',
-          items: [
-            { label: 'Change', value: '+300K records via Data Expansion' },
-            { label: 'Columns', value: '12 → 14 (+MeSH fields)' },
-            { label: 'Size', value: '2.7 GB → 3.2 GB' },
-            { label: 'Accuracy gain', value: '+1.5pp over V3' },
-          ],
-        },
-      ],
-    };
-  }
-
-  if ((q.includes('v2') && q.includes('v3')) || q.includes('changed between')) {
-    return {
-      content: "Here's what changed between **PubMed-2024 V2** and **V3**:",
-      cards: [
-        {
-          type: 'dataset',
-          title: 'V2 → V3 Diff',
-          items: [
-            { label: 'Rows',    value: '1.76M → 2.1M (+340K)' },
-            { label: 'Columns', value: '8 → 12 (+4 cols)' },
-            { label: 'Size',    value: '2.0 GB → 2.7 GB' },
-            { label: 'Author',  value: 'V2: Aman · V3: Sara' },
-          ],
-        },
-        {
-          type: 'lineage',
-          title: 'Transformations applied',
-          items: [
-            { label: 'Step 1', value: 'Tokenization (BERT WordPiece)' },
-            { label: 'Step 2', value: 'MeSH Annotation (29K terms)' },
-            { label: 'Tool',   value: 'HuggingFace + MetaMap' },
-            { label: 'Coverage', value: '93% of abstracts' },
-          ],
-        },
-      ],
-    };
-  }
-
-  if (q.includes('learning rate') && (q.includes('0.01') || q.includes('lr'))) {
-    return {
-      content: "No experiments in your workspace used **learning rate 0.01** — that's higher than typical for BERT fine-tuning. Here are your experiments by learning rate:",
-      cards: [
-        {
-          type: 'experiment',
-          title: 'Experiments by Learning Rate',
-          items: [
-            { label: '2e-5',  value: 'BERT-Large ft v3 (94.2%)' },
-            { label: '3e-5',  value: 'BERT-Base Baseline (89.4%)' },
-            { label: '1e-5',  value: 'RoBERTa-Large (92.7%)' },
-            { label: '5e-5',  value: 'Climate TFT (88.9%)' },
-          ],
-        },
-        {
-          type: 'insight',
-          title: 'Recommendation',
-          items: [
-            { label: 'Best LR',  value: '2e-5 (BERT-Large)' },
-            { label: 'Avoid',    value: '>5e-5 (causes instability)' },
-            { label: 'Pattern',  value: 'Lower LR → higher F1 on PubMed' },
-            { label: 'Tip',      value: 'Use warmup_steps=500' },
-          ],
-        },
-      ],
-    };
-  }
-
-  if (q.includes('accuracy drop') || q.includes('why did') || q.includes('dropped')) {
-    return {
-      content: "Based on your experiment logs, accuracy drops in your workspace correlate with three causes:\n\n**1. Dataset shift** — V1 test set had 6% duplicate abstracts, inflating baseline metrics by ~2pp.\n\n**2. Learning rate too high** — Experiments with LR > 4e-5 showed loss spikes at epoch 3–4.\n\n**3. Batch size mismatch** — Running with batch=16 vs batch=32 produces ~1.5% lower accuracy on PubMed.",
-      cards: [
-        {
-          type: 'experiment',
-          title: 'Affected Experiments',
-          items: [
-            { label: 'exp-002', value: 'LR spike at epoch 4 → 88.1%' },
-            { label: 'exp-004', value: 'Batch=16 underfit → 86.9%' },
-            { label: 'exp-007', value: 'Dedup issue → 89.4% (adjusted)' },
-            { label: 'Recovery', value: 'Standardized to LR=2e-5, batch=32' },
-          ],
-        },
-      ],
-    };
-  }
-
-  if (q.includes('preprocessing') || q.includes('preprocessing steps') || q.includes('pipeline')) {
-    return {
-      content: "Your **PubMed-2024** pipeline includes the following preprocessing steps recorded in the lineage graph:",
-      cards: [
-        {
-          type: 'lineage',
-          title: 'Preprocessing Pipeline',
-          items: [
-            { label: 'Step 1', value: 'Deduplication (MD5 hash)' },
-            { label: 'Step 2', value: 'BERT WordPiece Tokenization' },
-            { label: 'Step 3', value: 'MeSH Annotation (MetaMap)' },
-            { label: 'Step 4', value: 'Data Expansion (+300K records)' },
-          ],
-        },
-        {
-          type: 'insight',
-          title: 'Impact on accuracy',
-          items: [
-            { label: 'Dedup',   value: '+0.8% F1 (V1→V2)' },
-            { label: 'Tokenize', value: 'Required for BERT' },
-            { label: 'MeSH',    value: '+1.4% recall (entity types)' },
-            { label: 'Expand',  value: '+1.5% overall (V3→V4)' },
-          ],
-        },
-      ],
-    };
-  }
-
-  if (q.includes('best') && q.includes('model')) {
-    return {
-      content: "Your best performing model is **BERT-Large** with **94.2% accuracy** (F1: 94.2%, AUC: 0.978) on the PubMed-2024 V4 evaluation set.\n\nLeaderboard:",
-      cards: [
-        {
-          type: 'experiment',
-          title: 'Model Leaderboard',
-          items: [
-            { label: '#1 BERT-Large',   value: '94.2% acc · F1 94.2%' },
-            { label: '#2 RoBERTa-Large', value: '92.7% acc · F1 92.6%' },
-            { label: '#3 BERT-Base',    value: '89.4% acc · F1 89.3%' },
-            { label: 'Running',         value: 'ResNet-50 (87.1% so far)' },
-          ],
-        },
-      ],
-    };
-  }
-
-  return {
-    content: "Based on your workspace, here's a summary:\n\n**6 datasets** across NLP, Vision, and Tabular domains. **8 experiments** completed — best accuracy **94.2%** (BERT-Large on PubMed-2024 V4).\n\nWant me to analyze a specific dataset version, compare experiments, trace a lineage path, or investigate an accuracy drop?",
-  };
 }
