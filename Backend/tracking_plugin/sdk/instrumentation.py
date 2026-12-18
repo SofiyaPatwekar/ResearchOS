@@ -526,7 +526,7 @@ def patch_all():
         try:
             from sklearn.utils import all_estimators
 
-            for name, cls in all_estimators():
+            for name, cls in all_estimators(type_filter=["classifier", "regressor", "cluster"]):
                 if "fit" in cls.__dict__ and callable(cls.__dict__["fit"]):
                     _patch_attr(cls, "fit", _wrap_estimator_fit("Scikit-Learn"), f"sklearn.{cls.__module__}.{name}.fit")
                 if "score" in cls.__dict__ and callable(cls.__dict__["score"]):
@@ -638,6 +638,7 @@ def patch_all():
             pass
 
         _IS_INSTRUMENTED = True
+
 
 
 def unpatch_all():

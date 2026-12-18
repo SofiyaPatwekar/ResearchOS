@@ -111,6 +111,11 @@ def start(
     return _CURRENT_SESSION_ID
 
 
+def log_metrics(metrics: Dict[str, Any], model_name: Optional[str] = None) -> bool:
+    """Log evaluation metrics dict (0-1 values for accuracy/precision/recall/f1 are auto-scaled to 0-100%)."""
+    return buffer.log_metrics(metrics, model_name=model_name)
+
+
 def stop(
     auto_prompt: bool = True,
     auto_sync: bool = False,
@@ -166,14 +171,15 @@ def status() -> Dict[str, Any]:
     return buffer.get_summary()
 
 
-def log_metric(name: str, value: Any, step: Optional[int] = None):
-    """Explicitly logs an evaluation or training metric onto the active/latest experiment."""
+def log_metric(name: str, value: Any, step: Optional[int] = None, model_name: Optional[str] = None) -> bool:
+    """Explicitly logs an evaluation or training metric onto the matching/latest experiment."""
     norm = normalize_metric_value(name, value)
     if norm is None:
-        return
-    buffer.update_latest_experiment_metrics({name: norm})
+        return False
+    ok = buffer.log_metrics({name: norm}, model_name=model_name)
     if step is not None:
         buffer.append_epoch_metric({"epoch": step, name: norm})
+    return ok
 
 
 def log_epoch(epoch: int, **metrics: Any):
@@ -316,6 +322,7 @@ tracker = SimpleNamespace(
     track=track,
     experiment=experiment,
     log_metric=log_metric,
+    log_metrics=log_metrics,
     log_params=log_params,
     log_dataset=log_dataset,
     log_epoch=log_epoch,
@@ -334,6 +341,7 @@ __all__ = [
     "track",
     "experiment",
     "log_metric",
+    "log_metrics",
     "log_params",
     "log_dataset",
     "log_epoch",

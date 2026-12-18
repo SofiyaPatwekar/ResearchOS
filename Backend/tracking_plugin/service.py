@@ -299,6 +299,14 @@ async def _upsert_dataset_from_sdk(
     return target_ds_id, "V1", "created"
 
 
+def _normalize_sdk_hyperparams(hyperparams: Dict[str, Any]) -> List[Dict[str, Any]]:
+    formatted: List[Dict[str, Any]] = []
+    for k, v in list(hyperparams.items())[:15]:
+        hp_type = "bool" if isinstance(v, bool) else "number" if isinstance(v, (int, float)) else "string"
+        formatted.append({"name": str(k), "value": v, "type": hp_type})
+    return formatted
+
+
 async def process_tracking_batch(
     token: str,
     user_id: str,
@@ -458,10 +466,7 @@ async def process_tracking_batch(
 
             primary_ds_id, primary_ds_ver = linked_ds_ids[0] if linked_ds_ids else (None, "V1")
 
-            formatted_hp = [
-                {"name": str(k), "value": str(v), "type": type(v).__name__}
-                for k, v in list(hyperparams.items())[:25]
-            ]
+            formatted_hp = _normalize_sdk_hyperparams(hyperparams)
             if environment.get("python_version"):
                 formatted_hp.append({
                     "name": "python_version",
@@ -473,18 +478,19 @@ async def process_tracking_batch(
                 "user_id": user_id,
                 "name": exp_name,
                 "model": model_name,
-                "model_family": framework,
+                "model_family": exp_item.get("model_family") or framework,
                 "framework": framework,
-                "dataset_version": primary_ds_ver,
+                "dataset_version": exp_item.get("dataset_version") or primary_ds_ver,
                 "status": exp_status,
                 "execution_time": duration_str,
                 "gpu": environment.get("accelerator") or "CPU",
                 "hyperparams": formatted_hp,
                 "metrics_history": metrics_history,
             }
-            for m_key in ("accuracy", "precision", "recall", "f1", "loss"):
-                if metrics.get(m_key) is not None:
-                    exp_data[m_key] = metrics[m_key]
+            for m_key in ("accuracy", "precision", "recall", "f1", "loss", "roc_curve"):
+                m_val = metrics.get(m_key) if metrics.get(m_key) is not None else exp_item.get(m_key)
+                if m_val is not None:
+                    exp_data[m_key] = m_val
             if "epochs" in hyperparams:
                 try:
                     exp_data["epochs"] = int(hyperparams["epochs"])
@@ -601,13 +607,14 @@ async def process_tracking_batch(
             raise_on_error=True,
         )
 
-    await log_activity(
-        token,
-        user_id,
-        f"Tracking SDK synced session {session_id} ({len(datasets)} datasets, {len(experiments)} models)",
-        icon="lin",
-        activity_type="tracking",
-    )
+    if datasets or experiments or preprocessing:
+        await log_activity(
+            token,
+            user_id,
+            f"Tracking SDK synced session {session_id} ({len(datasets)} datasets, {len(experiments)} models)",
+            icon="lin",
+            activity_type="tracking",
+        )
 
     return {
         "status": "success",

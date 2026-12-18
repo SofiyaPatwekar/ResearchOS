@@ -8,6 +8,20 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _normalize_metric_value(key: str, val: Any) -> Any:
+    """Convert 0-1 percentage metrics (accuracy/precision/recall/f1) to 0-100 scale."""
+    if not isinstance(val, (int, float)):
+        return val
+    if key in ("accuracy", "precision", "recall", "f1"):
+        num = float(val)
+        if 0.0 <= num <= 1.0:
+            return round(num * 100.0, 2)
+        return round(num, 2)
+    if key == "loss":
+        return round(float(val), 4)
+    return val
+
+
 class SessionBuffer:
     """
     Thread-safe in-memory buffer storing captured research events during an active tracking session.
@@ -199,6 +213,33 @@ class SessionBuffer:
                 target = self.experiments[-1]
             if target is not None:
                 target.setdefault("metrics_history", []).append(epoch_entry)
+
+    def log_metrics(self, metrics: Dict[str, Any], model_name: Optional[str] = None) -> bool:
+        """Attach evaluation metrics to the matching (or latest) tracked experiment."""
+        with self._lock:
+            if not self.experiments:
+                return False
+            target = None
+            if model_name:
+                for exp in reversed(self.experiments):
+                    if exp.get("model_name") == model_name or exp.get("name") == model_name:
+                        target = exp
+                        break
+            if target is None and self.active_experiment_id:
+                for exp in reversed(self.experiments):
+                    if exp.get("run_id") == self.active_experiment_id:
+                        target = exp
+                        break
+            if target is None:
+                target = self.experiments[-1]
+
+            norm_dict: Dict[str, Any] = {}
+            for k, v in metrics.items():
+                if v is None:
+                    continue
+                norm_dict[k] = _normalize_metric_value(k, v)
+            target.setdefault("metrics", {}).update(norm_dict)
+            return True
 
     def add_preprocessing_event(self, event: Dict[str, Any]):
         with self._lock:

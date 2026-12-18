@@ -217,7 +217,7 @@ def sync_batch_to_backend(
     headers = {"Authorization": f"Bearer {token}"}
 
     try:
-        with httpx.Client(timeout=20.0) as client:
+        with httpx.Client(timeout=30.0) as client:
             resp = client.post(
                 f"{api_url.rstrip('/')}/api/tracking/sync",
                 json=payload,

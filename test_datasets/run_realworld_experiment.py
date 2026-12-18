@@ -88,6 +88,12 @@ def run_experiment():
     rf_preds = rf_model.predict(X_test)
     rf_acc = accuracy_score(y_test, rf_preds)
     rf_f1 = f1_score(y_test, rf_preds, zero_division=0)
+    ros.log_metrics({
+        "accuracy": rf_acc,
+        "precision": precision_score(y_test, rf_preds, zero_division=0),
+        "recall": recall_score(y_test, rf_preds, zero_division=0),
+        "f1": rf_f1,
+    }, model_name="RandomForestClassifier")
     print(f"  -> Random Forest Accuracy: {rf_acc:.3f} | F1: {rf_f1:.3f}")
 
     # Step 4: Train Model B - Logistic Regression (auto-intercepted!)
@@ -97,6 +103,12 @@ def run_experiment():
     lr_preds = lr_model.predict(X_test)
     lr_acc = accuracy_score(y_test, lr_preds)
     lr_f1 = f1_score(y_test, lr_preds, zero_division=0)
+    ros.log_metrics({
+        "accuracy": lr_acc,
+        "precision": precision_score(y_test, lr_preds, zero_division=0),
+        "recall": recall_score(y_test, lr_preds, zero_division=0),
+        "f1": lr_f1,
+    }, model_name="LogisticRegression")
     print(f"  -> Logistic Regression Accuracy: {lr_acc:.3f} | F1: {lr_f1:.3f}")
 
     # Step 5: Stop tracking session and prompt review checklist
@@ -108,11 +120,15 @@ def run_experiment():
         print("\n--> Transmitting telemetry to ResearchOS Backend...")
         try:
             sync_res = ros.sync(token=active_token)
-            print(f"--> [SUCCESS] Synced session to Dashboard! Response: {sync_res}")
-            print("\nNEXT STEP: Check your ResearchOS Dashboard:")
-            print("  - 'Tracking SDK' page to approve or inspect the captured session.")
-            print("  - 'Experiments' page to see your model metrics & parameters.")
-            print("  - 'Lineage' page to view the Dataset -> Experiment -> Model graph!")
+            if sync_res.get("status") == "success":
+                print(f"--> [SUCCESS] Synced session to Dashboard! Response: {sync_res}")
+                print("\nNEXT STEP: Check your ResearchOS Dashboard:")
+                print("  - 'Tracking SDK' page to approve or inspect the captured session.")
+                print("  - 'Experiments' page to see your model metrics & parameters.")
+                print("  - 'Lineage' page to view the Dataset -> Experiment -> Model graph!")
+            else:
+                print(f"--> [ERROR] Sync did not complete: {sync_res}")
+                print("    Check your Backend terminal logs and make sure your SDK token is valid.")
         except Exception as e:
             print(f"--> [WARNING] Sync failed: {e}")
             print("    Check if the backend server is running and your token is valid.")

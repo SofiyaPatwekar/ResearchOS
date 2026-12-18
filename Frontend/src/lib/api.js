@@ -17,6 +17,19 @@ async function getAuthHeader() {
     return { 'Content-Type': 'application/json' };
 }
 
+async function parseApiError(res, fallbackMsg) {
+    try {
+        const json = await res.json();
+        return json.detail || json.message || JSON.stringify(json);
+    } catch {
+        try {
+            return (await res.text()) || `${fallbackMsg} (${res.status})`;
+        } catch {
+            return `${fallbackMsg} (${res.status})`;
+        }
+    }
+}
+
 async function apiRequest(endpoint, options = {}) {
     try {
         const headers = await getAuthHeader();
@@ -39,6 +52,19 @@ async function apiRequest(endpoint, options = {}) {
         console.warn(`[API] Failed to fetch ${endpoint}:`, err.message);
         return null;
     }
+}
+
+async function apiMutateStrict(endpoint, method, payload, fallbackMsg) {
+    const headers = await getAuthHeader();
+    const res = await fetch(`${API_BASE_URL}${endpoint}`, {
+        method,
+        headers,
+        ...(payload !== undefined ? { body: JSON.stringify(payload) } : {}),
+    });
+    if (!res.ok) {
+        throw new Error(await parseApiError(res, fallbackMsg));
+    }
+    return await res.json();
 }
 
 // ── Exported API Methods ─────────────────────────────────────────────────────
@@ -89,10 +115,19 @@ export async function fetchExperiment(id) {
 }
 
 export async function createExperiment(payload) {
-    return await apiRequest('/api/experiments', {
-        method: 'POST',
-        body: JSON.stringify(payload),
-    });
+    return await apiMutateStrict('/api/experiments', 'POST', payload, 'Failed to create experiment');
+}
+
+export async function updateExperiment(id, payload) {
+    return await apiMutateStrict(`/api/experiments/${id}`, 'PATCH', payload, 'Failed to update experiment');
+}
+
+export async function deleteExperiment(id) {
+    return await apiMutateStrict(`/api/experiments/${id}`, 'DELETE', undefined, 'Failed to delete experiment');
+}
+
+export async function deleteDataset(id) {
+    return await apiMutateStrict(`/api/datasets/${id}`, 'DELETE', undefined, 'Failed to delete dataset');
 }
 
 export async function fetchLineage() {
@@ -123,18 +158,7 @@ export async function uploadDatasetFile(formData) {
             body: formData,
         });
         if (!res.ok) {
-            let errorMsg = 'Upload failed';
-            try {
-                const json = await res.json();
-                errorMsg = json.detail || json.message || JSON.stringify(json);
-            } catch {
-                try {
-                    errorMsg = await res.text() || `Server error (${res.status})`;
-                } catch {
-                    errorMsg = `Server error (${res.status})`;
-                }
-            }
-            throw new Error(errorMsg);
+            throw new Error(await parseApiError(res, 'Upload failed'));
         }
         return await res.json();
     } catch (err) {
@@ -156,18 +180,7 @@ export async function uploadNewVersion(datasetId, formData) {
             body: formData,
         });
         if (!res.ok) {
-            let errorMsg = 'Version upload failed';
-            try {
-                const json = await res.json();
-                errorMsg = json.detail || json.message || JSON.stringify(json);
-            } catch {
-                try {
-                    errorMsg = await res.text() || `Server error (${res.status})`;
-                } catch {
-                    errorMsg = `Server error (${res.status})`;
-                }
-            }
-            throw new Error(errorMsg);
+            throw new Error(await parseApiError(res, 'Version upload failed'));
         }
         return await res.json();
     } catch (err) {
@@ -221,7 +234,6 @@ export async function saveSettings(payload) {
         body: JSON.stringify(payload),
     });
 }
-
 export async function fetchSdkTokens() {
     const data = await apiRequest('/api/settings/sdk-tokens');
     return Array.isArray(data) ? data : [];
@@ -239,4 +251,3 @@ export async function revokeSdkToken(tokenId) {
         method: 'DELETE',
     });
 }
-

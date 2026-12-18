@@ -123,13 +123,14 @@ export default function Results({ onViewExperiment, onViewDataset, onViewLineage
     };
   }, []);
 
-  const best = results.length > 0 ? results[0] : null;
+  const scoredResults = results.filter(r => r.accuracy != null && !isNaN(Number(r.accuracy)));
+  const best = scoredResults.length > 0 ? scoredResults[0] : (results.length > 0 ? results[0] : null);
   const bestAcc = best?.accuracy != null ? Number(best.accuracy) : 0;
   const bestPrec = best?.precision != null ? Number(best.precision) : (bestAcc > 0 ? bestAcc - 1.2 : 0);
   const bestRec = best?.recall != null ? Number(best.recall) : (bestAcc > 0 ? bestAcc - 0.8 : 0);
   const bestF1 = best?.f1 != null ? Number(best.f1) : (bestAcc > 0 ? bestAcc - 0.4 : 0);
 
-  const trend = [...results].reverse().map((r, i) => ({
+  const trend = [...scoredResults].reverse().map((r, i) => ({
     id: r.id ? r.id.slice(0, 8) : `EXP-${i + 1}`,
     acc: Number(r.accuracy || 0),
   }));
@@ -137,7 +138,7 @@ export default function Results({ onViewExperiment, onViewDataset, onViewLineage
   // Distinct models for comparison
   const modelColors = ['#14B8A6', '#22D3EE', '#3B82F6', '#8B5CF6'];
   const modelMap = {};
-  results.forEach(r => {
+  (scoredResults.length > 0 ? scoredResults : results).forEach(r => {
     const m = r.model || 'Model';
     if (!modelMap[m]) {
       modelMap[m] = {
@@ -192,10 +193,10 @@ export default function Results({ onViewExperiment, onViewDataset, onViewLineage
     datasetId: r.dataset_id,
     dataset: `${r.dataset_name || r.dataset || 'Dataset'} ${r.dataset_version || 'V1'}`,
     model: r.model || 'Model',
-    acc: Number(r.accuracy || 0),
-    f1: Number(r.f1 || 0),
+    acc: r.accuracy != null ? Number(r.accuracy) : null,
+    f1: r.f1 != null ? Number(r.f1) : null,
     time: r.execution_time || '—',
-    isBest: i === 0,
+    isBest: best ? r.id === best.id : i === 0,
   }));
 
   return (
@@ -395,11 +396,11 @@ export default function Results({ onViewExperiment, onViewDataset, onViewLineage
               </div>
               <span className="results-table-text-cell">{exp.dataset}</span>
               <span className="results-table-text-cell">{exp.model}</span>
-              <span className={`results-table-num-acc ${exp.acc >= 93 ? 'high' : exp.acc >= 90 ? 'med' : 'low'}`}>
-                {exp.acc.toFixed(1)}%
+              <span className={`results-table-num-acc ${(exp.acc ?? 0) >= 93 ? 'high' : (exp.acc ?? 0) >= 90 ? 'med' : 'low'}`}>
+                {exp.acc != null ? `${exp.acc.toFixed(1)}%` : '—'}
               </span>
-              <span className={`results-table-num-f1 ${exp.f1 >= 93 ? 'high' : 'default'}`}>
-                {exp.f1.toFixed(1)}%
+              <span className={`results-table-num-f1 ${(exp.f1 ?? 0) >= 93 ? 'high' : 'default'}`}>
+                {exp.f1 != null ? `${exp.f1.toFixed(1)}%` : '—'}
               </span>
               <span className="results-table-time">{exp.time}</span>
               <span className="results-completed-badge" style={{ width: 'fit-content' }}>

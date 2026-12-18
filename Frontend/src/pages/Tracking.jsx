@@ -305,7 +305,7 @@ export default function Tracking() {
                         </svg>
                       </span>
                       <div className="tracking-item-content">
-                        <span className="tracking-item-name">{d.name || d.title}</span>
+                        <span className="tracking-item-name">{d.name || d.label || d.title}</span>
                         <span className="tracking-item-version">{d.version || 'V1'}</span>
                       </div>
                       <span className="tracking-item-action">{d.action || 'loaded'}</span>
@@ -355,7 +355,7 @@ export default function Tracking() {
                       </span>
                       <div className="tracking-item-content">
                         <span className="tracking-item-name">{e.name || e.title || 'Experiment'}</span>
-                        <span className="tracking-item-model">{e.model || e.desc}</span>
+                        <span className="tracking-item-model">{e.model || e.desc || 'Estimator'}</span>
                       </div>
                       <span className="tracking-item-acc">{e.accuracy != null ? `${e.accuracy}%` : '—'}</span>
                       <span className="tracking-item-status">{e.status || 'completed'}</span>

@@ -1,41 +1,98 @@
 import { useState, useEffect } from 'react';
-import { fetchExperiment } from '../lib/api';
+import { fetchExperiment, createExperiment, updateExperiment, deleteExperiment } from '../lib/api';
+import ConfirmModal from '../components/ConfirmModal';
 import './ExperimentDetail.css';
 
-export default function ExperimentDetail({ experimentId, onBack, onViewDataset, onViewLineage }) {
+function mapExperimentFromApi(data) {
+  if (!data) return null;
+  const rawHyperparams = Array.isArray(data.hyperparams) ? data.hyperparams : [];
+  const noteEntry = rawHyperparams.find(hp => hp && hp.type === 'note');
+  const hyperparams = rawHyperparams
+    .filter(hp => hp && hp.type !== 'note')
+    .map(hp => ({
+      name: hp.name || hp.key || 'param',
+      value: hp.value,
+      type: hp.type || (typeof hp.value === 'boolean' ? 'bool' : 'string'),
+    }));
+
+  const toNum = (v) => (v !== null && v !== undefined && v !== '' && !isNaN(Number(v)) ? Number(v) : null);
+
+  return {
+    ...data,
+    name: data.name || 'Untitled Experiment',
+    project: data.project_name || data.project || 'Standalone',
+    framework: data.framework || 'PyTorch',
+    model: data.model || 'Unknown Model',
+    modelFamily: data.model_family || data.modelFamily || 'Transformer',
+    datasetId: data.dataset_id || data.datasetId,
+    datasetName: data.dataset_name || data.datasetName || 'Dataset',
+    datasetVersion: data.dataset_version || data.datasetVersion || 'V1',
+    status: data.status || 'queued',
+    accuracy: toNum(data.accuracy),
+    precision: toNum(data.precision),
+    recall: toNum(data.recall),
+    f1: toNum(data.f1),
+    loss: toNum(data.loss),
+    auc: toNum(data.auc),
+    epochs: data.epochs ?? 10,
+    batchSize: data.batch_size ?? data.batchSize ?? 32,
+    learningRate: toNum(data.learning_rate ?? data.learningRate),
+    gpu: data.gpu || 'CPU',
+    executionTime: data.execution_time || data.executionTime || '0s',
+    createdBy: data.createdBy || data.created_by || 'You',
+    notes: data.notes || (noteEntry ? String(noteEntry.value) : ''),
+    hyperparams,
+    epochMetrics: data.epochMetrics || data.metrics_history || [],
+    rocPoints: data.rocPoints || data.roc_curve || [],
+    confusionMatrix: data.confusionMatrix || data.confusion_matrix || [],
+    confusionLabels: data.confusionLabels || data.confusion_labels || [],
+  };
+}
+
+function formatGpuShort(gpu) {
+  if (!gpu) return 'CPU';
+  const parts = gpu.split(' ');
+  return parts.length > 1 ? parts.slice(1, 3).join(' ') : gpu;
+}
+
+export default function ExperimentDetail({ experimentId, onBack, onViewDataset, onViewLineage, onClone }) {
   const [exp, setExp] = useState(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState('overview');
+  const [cloning, setCloning] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
+  const [showLogMetrics, setShowLogMetrics] = useState(false);
+  const [savingMetrics, setSavingMetrics] = useState(false);
+  const [actionError, setActionError] = useState('');
+  const [metricForm, setMetricForm] = useState({
+    status: 'completed',
+    accuracy: '',
+    precision: '',
+    recall: '',
+    f1: '',
+    loss: '',
+    execution_time: '',
+  });
 
   useEffect(() => {
     let mounted = true;
+    setLoading(true);
+    setActionError('');
     fetchExperiment(experimentId).then(data => {
       if (mounted) {
-        if (data) {
-          setExp({
-            ...data,
-            name: data.name || 'Untitled Experiment',
-            project: data.project_name || data.project || 'Project',
-            framework: data.framework || 'PyTorch',
-            model: data.model || 'Unknown Model',
-            modelFamily: data.model_family || data.modelFamily || 'Transformer',
-            datasetId: data.dataset_id || data.datasetId,
-            datasetName: data.dataset_name || data.datasetName || 'Dataset',
-            datasetVersion: data.dataset_version || data.datasetVersion || 'V1',
-            status: data.status || 'completed',
-            accuracy: data.accuracy ?? 0,
-            precision: data.precision ?? 0,
-            recall: data.recall ?? 0,
-            f1: data.f1 ?? 0,
-            loss: data.loss ?? 0,
-            epochs: data.epochs ?? 10,
-            batchSize: data.batch_size ?? data.batchSize ?? 32,
-            learningRate: data.learning_rate ?? data.learningRate ?? 0.001,
-            gpu: data.gpu || 'NVIDIA A100',
-            executionTime: data.execution_time || data.executionTime || '0s',
-            hyperparams: data.hyperparams || [],
-            trainingCurves: data.metrics_history || [],
-            rocCurve: data.roc_curve || [],
+        const mapped = mapExperimentFromApi(data);
+        setExp(mapped);
+        if (mapped) {
+          setMetricForm({
+            status: mapped.status || 'completed',
+            accuracy: mapped.accuracy ?? '',
+            precision: mapped.precision ?? '',
+            recall: mapped.recall ?? '',
+            f1: mapped.f1 ?? '',
+            loss: mapped.loss ?? '',
+            execution_time: mapped.executionTime || '0s',
           });
         }
         setLoading(false);
@@ -43,6 +100,78 @@ export default function ExperimentDetail({ experimentId, onBack, onViewDataset, 
     });
     return () => { mounted = false; };
   }, [experimentId]);
+
+  async function handleDelete() {
+    if (!exp || deleting) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await deleteExperiment(exp.id);
+      setShowDeleteModal(false);
+      onBack();
+    } catch (err) {
+      setDeleteError(err.message || 'Failed to delete experiment.');
+      setDeleting(false);
+    }
+  }
+
+  async function handleClone() {
+    if (!exp || cloning) return;
+    setCloning(true);
+    setActionError('');
+    try {
+      const cloned = await createExperiment({
+        name: `${exp.name} (Clone)`,
+        model: exp.model,
+        model_family: exp.modelFamily,
+        project_id: exp.project_id || null,
+        dataset_id: exp.datasetId || null,
+        dataset_version: exp.datasetVersion,
+        framework: exp.framework,
+        gpu: exp.gpu,
+        epochs: exp.epochs,
+        batch_size: exp.batchSize,
+        learning_rate: exp.learningRate ?? 0.001,
+        status: 'queued',
+        hyperparams: exp.hyperparams,
+        notes: exp.notes || null,
+      });
+      if (cloned?.id && onClone) {
+        onClone(cloned.id);
+      } else {
+        onBack();
+      }
+    } catch (err) {
+      setActionError(err.message || 'Failed to clone experiment.');
+    } finally {
+      setCloning(false);
+    }
+  }
+
+  async function handleSaveMetrics(e) {
+    e.preventDefault();
+    if (!exp || savingMetrics) return;
+    setSavingMetrics(true);
+    setActionError('');
+    try {
+      const optFloat = (val) => (val === '' || val === null || val === undefined ? null : parseFloat(val));
+      const updated = await updateExperiment(exp.id, {
+        status: metricForm.status,
+        accuracy: optFloat(metricForm.accuracy),
+        precision: optFloat(metricForm.precision),
+        recall: optFloat(metricForm.recall),
+        f1: optFloat(metricForm.f1),
+        loss: optFloat(metricForm.loss),
+        execution_time: metricForm.execution_time || '0s',
+      });
+      setExp(mapExperimentFromApi(updated));
+      setShowLogMetrics(false);
+    } catch (err) {
+      setActionError(err.message || 'Failed to update experiment metrics.');
+    } finally {
+      setSavingMetrics(false);
+    }
+  }
 
   if (loading) {
     return (
@@ -95,20 +224,88 @@ export default function ExperimentDetail({ experimentId, onBack, onViewDataset, 
           </div>
         </div>
         <div className="exp-detail-actions">
-          <button onClick={() => onViewDataset?.(exp.datasetId)} className="exp-detail-action-btn">
-            <svg width="13" height="13" fill="none" viewBox="0 0 13 13"><ellipse cx="6.5" cy="3.5" rx="4" ry="1.7" stroke="currentColor" strokeWidth="1.3"/><path d="M2.5 3.5v4c0 .94 1.79 1.7 4 1.7s4-.76 4-1.7v-4" stroke="currentColor" strokeWidth="1.3"/></svg>
-            View Dataset
-          </button>
+          {exp.datasetId && (
+            <button onClick={() => onViewDataset?.(exp.datasetId)} className="exp-detail-action-btn">
+              <svg width="13" height="13" fill="none" viewBox="0 0 13 13"><ellipse cx="6.5" cy="3.5" rx="4" ry="1.7" stroke="currentColor" strokeWidth="1.3"/><path d="M2.5 3.5v4c0 .94 1.79 1.7 4 1.7s4-.76 4-1.7v-4" stroke="currentColor" strokeWidth="1.3"/></svg>
+              View Dataset
+            </button>
+          )}
           <button onClick={onViewLineage} className="exp-detail-action-btn">
             <svg width="13" height="13" fill="none" viewBox="0 0 13 13"><circle cx="2.5" cy="6.5" r="1.5" stroke="currentColor" strokeWidth="1.3"/><circle cx="6.5" cy="2.5" r="1.5" stroke="currentColor" strokeWidth="1.3"/><circle cx="10.5" cy="6.5" r="1.5" stroke="currentColor" strokeWidth="1.3"/><path d="M4 6.5h1M7.5 3l1.5 2.5" stroke="currentColor" strokeWidth="1.2"/></svg>
             View Lineage
           </button>
-          <button className="exp-detail-primary-btn">
+          <button onClick={() => setShowLogMetrics(v => !v)} className="exp-detail-action-btn">
+            Log Metrics
+          </button>
+          <button onClick={handleClone} disabled={cloning} className="exp-detail-primary-btn">
             <svg width="13" height="13" fill="none" viewBox="0 0 13 13"><path d="M2 7l4.5-4.5 4.5 4.5M6.5 2.5V11" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/></svg>
-            Clone & Rerun
+            {cloning ? 'Cloning…' : 'Clone & Rerun'}
+          </button>
+          <button
+            onClick={() => { setDeleteError(''); setShowDeleteModal(true); }}
+            disabled={deleting}
+            className="exp-detail-action-btn"
+            style={{ color: '#DC2626', borderColor: '#FECACA', background: '#FEF2F2' }}
+          >
+            Delete
           </button>
         </div>
       </div>
+
+      {actionError && (
+        <div style={{ marginBottom: '16px', padding: '10px 14px', borderRadius: '8px', background: '#FEF2F2', border: '1px solid #FECACA', color: '#B91C1C', fontSize: '13px' }}>
+          {actionError}
+        </div>
+      )}
+
+      {showLogMetrics && (
+        <form onSubmit={handleSaveMetrics} className="exp-detail-card card-shadow" style={{ marginBottom: '20px' }}>
+          <h2 className="exp-detail-card-title">Update Status & Evaluation Metrics</h2>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '12px', marginBottom: '14px' }}>
+            <div>
+              <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 600, color: '#475569', marginBottom: '4px' }}>Status</label>
+              <select
+                value={metricForm.status}
+                onChange={e => setMetricForm(f => ({ ...f, status: e.target.value }))}
+                style={{ width: '100%', padding: '7px 10px', borderRadius: '7px', border: '1px solid #CBD5E1', fontSize: '13px' }}
+              >
+                <option value="queued">queued</option>
+                <option value="running">running</option>
+                <option value="completed">completed</option>
+                <option value="failed">failed</option>
+              </select>
+            </div>
+            {[
+              { key: 'accuracy', label: 'Accuracy (%)', placeholder: '94.2' },
+              { key: 'precision', label: 'Precision (%)', placeholder: '93.8' },
+              { key: 'recall', label: 'Recall (%)', placeholder: '94.5' },
+              { key: 'f1', label: 'F1 Score (%)', placeholder: '94.1' },
+              { key: 'loss', label: 'Loss', placeholder: '0.142' },
+              { key: 'execution_time', label: 'Exec Time', placeholder: '12m 30s', text: true },
+            ].map(field => (
+              <div key={field.key}>
+                <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 600, color: '#475569', marginBottom: '4px' }}>{field.label}</label>
+                <input
+                  type={field.text ? 'text' : 'number'}
+                  step="any"
+                  value={metricForm[field.key]}
+                  onChange={e => setMetricForm(f => ({ ...f, [field.key]: e.target.value }))}
+                  placeholder={field.placeholder}
+                  style={{ width: '100%', padding: '7px 10px', borderRadius: '7px', border: '1px solid #CBD5E1', fontSize: '13px' }}
+                />
+              </div>
+            ))}
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+            <button type="button" onClick={() => setShowLogMetrics(false)} className="exp-detail-action-btn">
+              Cancel
+            </button>
+            <button type="submit" disabled={savingMetrics} className="exp-detail-primary-btn">
+              {savingMetrics ? 'Saving…' : 'Save Metrics'}
+            </button>
+          </div>
+        </form>
+      )}
 
       {/* Stats strip */}
       <div className="exp-detail-strip">
@@ -119,7 +316,7 @@ export default function ExperimentDetail({ experimentId, onBack, onViewDataset, 
           { label: 'F1 Score', val: exp.f1 != null ? `${exp.f1}%` : '—', hi: false },
           { label: 'AUC-ROC', val: exp.auc != null ? exp.auc.toFixed(3) : '—', hi: false },
           { label: 'Exec Time', val: exp.executionTime, hi: false },
-          { label: 'GPU', val: exp.gpu.split(' ').slice(1, 3).join(' '), hi: false },
+          { label: 'GPU', val: formatGpuShort(exp.gpu), hi: false },
           { label: 'Dataset Ver.', val: exp.datasetVersion, hi: false },
         ].map(s => (
           <div key={s.label} className={`exp-detail-strip-item ${s.hi ? 'highlighted' : ''}`}>
@@ -147,6 +344,18 @@ export default function ExperimentDetail({ experimentId, onBack, onViewDataset, 
       {tab === 'training' && <TrainingTab exp={exp} />}
       {tab === 'confusion' && <ConfusionTab exp={exp} />}
       {tab === 'roc' && <RocTab exp={exp} />}
+
+      <ConfirmModal
+        open={showDeleteModal}
+        title="Delete Experiment"
+        itemName={exp.name}
+        message="This will permanently remove the experiment run, its metrics, and any linked lineage nodes. This action cannot be undone."
+        confirmLabel="Delete Experiment"
+        loading={deleting}
+        error={deleteError}
+        onConfirm={handleDelete}
+        onCancel={() => !deleting && setShowDeleteModal(false)}
+      />
     </div>
   );
 }
@@ -166,7 +375,7 @@ function OverviewTab({ exp }) {
               { label: 'GPU', val: exp.gpu },
               { label: 'Batch Size', val: String(exp.batchSize) },
               { label: 'Epochs', val: String(exp.epochs) },
-              { label: 'Learning Rate', val: exp.learningRate ? exp.learningRate.toExponential(0) : '—' },
+              { label: 'Learning Rate', val: exp.learningRate != null ? exp.learningRate.toExponential(0) : '—' },
               { label: 'Created By', val: exp.createdBy },
             ].map(r => (
               <div key={r.label} className="exp-detail-info-row">
@@ -208,7 +417,7 @@ function OverviewTab({ exp }) {
       <div className="exp-detail-card card-shadow">
         <h2 className="exp-detail-card-title">Hyperparameters</h2>
         <div className="exp-detail-hp-list">
-          {exp.hyperparams && exp.hyperparams.map(hp => (
+          {exp.hyperparams && exp.hyperparams.length > 0 ? exp.hyperparams.map(hp => (
             <div key={hp.name} className="exp-detail-hp-row">
               <span className="exp-detail-hp-name">{hp.name}</span>
               <span className={`exp-detail-hp-val ${
@@ -217,7 +426,9 @@ function OverviewTab({ exp }) {
                 {String(hp.value)}
               </span>
             </div>
-          ))}
+          )) : (
+            <p style={{ fontSize: '13px', color: '#94A3B8' }}>No hyperparameters recorded.</p>
+          )}
         </div>
       </div>
     </div>
@@ -238,7 +449,7 @@ function MetricsTab({ exp }) {
         <h2 className="exp-detail-card-title">Evaluation Metrics</h2>
         {exp.accuracy == null ? (
           <div style={{ textAlign: 'center', padding: '32px 0' }}>
-            <p style={{ fontSize: '13px', color: '#6B7C93' }}>No metrics available — experiment {exp.status === 'failed' ? 'failed before completion' : 'not yet started'}.</p>
+            <p style={{ fontSize: '13px', color: '#6B7C93' }}>No metrics available — experiment {exp.status === 'failed' ? 'failed before completion' : 'has no logged metrics yet'}.</p>
           </div>
         ) : (
           <div>
@@ -250,7 +461,7 @@ function MetricsTab({ exp }) {
                     <span className="exp-detail-metric-bar-desc">{m.desc}</span>
                   </div>
                   <span className="exp-detail-metric-bar-val" style={{ color: m.color }}>
-                    {m.val != null ? m.val.toFixed(1) : 0}%
+                    {m.val != null ? `${m.val.toFixed(1)}%` : '—'}
                   </span>
                 </div>
                 <div className="exp-detail-metric-track">
@@ -272,7 +483,7 @@ function MetricsTab({ exp }) {
               {[
                 { label: 'AUC-ROC', val: exp.auc != null ? exp.auc.toFixed(3) : '—', colorClass: 'teal' },
                 { label: 'Exec Time', val: exp.executionTime, colorClass: 'dark' },
-                { label: 'GPU', val: exp.gpu.split(' ').slice(1, 3).join(' '), colorClass: 'dark' },
+                { label: 'GPU', val: formatGpuShort(exp.gpu), colorClass: 'dark' },
                 { label: 'Framework', val: exp.framework.split(' ')[0], colorClass: 'dark' },
               ].map(s => (
                 <div key={s.label} className="exp-detail-perf-cell">
@@ -303,7 +514,7 @@ function TrainingTab({ exp }) {
     return (
       <div className="exp-detail-empty-card card-shadow">
         <p className="exp-detail-empty-title">No training data available</p>
-        <p className="exp-detail-empty-sub">Experiment has not started training yet.</p>
+        <p className="exp-detail-empty-sub">No epoch-by-epoch metrics logged for this experiment yet.</p>
       </div>
     );
   }
@@ -407,7 +618,7 @@ function ConfusionTab({ exp }) {
     return (
       <div className="exp-detail-empty-card card-shadow">
         <p className="exp-detail-empty-title">No confusion matrix available</p>
-        <p className="exp-detail-empty-sub">Experiment {exp.status === 'failed' ? 'did not complete' : 'has not run yet'}.</p>
+        <p className="exp-detail-empty-sub">Experiment {exp.status === 'failed' ? 'did not complete' : 'has no confusion matrix logged yet'}.</p>
       </div>
     );
   }
@@ -501,7 +712,7 @@ function RocTab({ exp }) {
     return (
       <div className="exp-detail-empty-card card-shadow">
         <p className="exp-detail-empty-title">No ROC curve data available</p>
-        <p className="exp-detail-empty-sub">Experiment has not completed evaluation.</p>
+        <p className="exp-detail-empty-sub">No ROC curve points logged for this experiment yet.</p>
       </div>
     );
   }

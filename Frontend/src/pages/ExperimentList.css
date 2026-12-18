@@ -208,7 +208,7 @@
   background: #ffffff;
   border-radius: 12px;
   border: 1px solid #E2E8F0;
-  overflow: hidden;
+  overflow-x: auto;
 }
 
 .experiment-list-table-header {
@@ -217,7 +217,8 @@
   padding: 12px 20px;
   background: #F7F9FC;
   border-bottom: 1px solid #E2E8F0;
-  grid-template-columns: 2fr 1.4fr 1.4fr 1fr 1fr 1fr 1fr 1fr 1fr 0.8fr;
+  min-width: 980px;
+  grid-template-columns: minmax(150px, 1.8fr) minmax(110px, 1.2fr) minmax(130px, 1.4fr) repeat(4, minmax(64px, 0.8fr)) minmax(70px, 0.85fr) minmax(94px, 0.95fr) minmax(80px, 0.8fr) 38px;
 }
 
 .experiment-list-th {
@@ -241,7 +242,12 @@
   align-items: center;
   cursor: pointer;
   transition: background-color 0.15s ease;
-  grid-template-columns: 2fr 1.4fr 1.4fr 1fr 1fr 1fr 1fr 1fr 1fr 0.8fr;
+  min-width: 980px;
+  grid-template-columns: minmax(150px, 1.8fr) minmax(110px, 1.2fr) minmax(130px, 1.4fr) repeat(4, minmax(64px, 0.8fr)) minmax(70px, 0.85fr) minmax(94px, 0.95fr) minmax(80px, 0.8fr) 38px;
+}
+
+.experiment-list-row > * {
+  min-width: 0;
 }
 
 .experiment-list-row:last-child {
@@ -286,6 +292,8 @@
 }
 
 .experiment-list-ds-btn {
+  width: 100%;
+  max-width: 100%;
   font-size: 12.5px;
   color: #3A4A5C;
   white-space: nowrap;
@@ -399,4 +407,24 @@
   color: #A0AEBF;
   font-family: 'DM Mono', monospace, monospace;
   font-size: 12.5px;
+}
+
+.experiment-list-delete-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #94A3B8;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.experiment-list-delete-btn:hover {
+  color: #DC2626;
+  background: #FEF2F2;
+  border-color: #FECACA;
 }

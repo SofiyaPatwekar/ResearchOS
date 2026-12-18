@@ -6,7 +6,7 @@ const STEPS = [
   { id: 'dataset', label: 'Dataset' },
   { id: 'model', label: 'Model' },
   { id: 'params', label: 'Parameters' },
-  { id: 'review', label: 'Review & Run' },
+  { id: 'review', label: 'Review & Log' },
 ];
 
 const MODEL_OPTIONS = [
@@ -39,6 +39,7 @@ export default function NewExperiment({ onBack, onSuccess }) {
   const [project, setProject] = useState('');
   const [notes, setNotes] = useState('');
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
 
   useEffect(() => {
     async function initData() {
@@ -59,16 +60,18 @@ export default function NewExperiment({ onBack, onSuccess }) {
   }, []);
 
   const selectedDataset = datasets.find(d => d.id === datasetId);
+  const modelFamily = MODEL_OPTIONS.find(f => f.models.includes(model))?.family || 'Transformer';
   const stepIdx = STEPS.findIndex(s => s.id === step);
 
   function canProceed() {
     if (step === 'dataset') return !!datasetId && !!datasetVersion;
     if (step === 'model') return !!model;
     if (step === 'params') return !!lr && !!batchSize && !!epochs;
-    return !!name;
+    return !!name.trim();
   }
 
   function next() {
+    setError('');
     if (step === 'dataset') setStep('model');
     else if (step === 'model') setStep('params');
     else if (step === 'params') {
@@ -79,29 +82,32 @@ export default function NewExperiment({ onBack, onSuccess }) {
 
   async function handleRun() {
     setSaving(true);
+    setError('');
     try {
       await createExperiment({
         name: name.trim(),
         model,
+        model_family: modelFamily,
         project_id: project || null,
         dataset_id: datasetId,
         dataset_version: datasetVersion,
         framework,
         gpu,
-        epochs: parseInt(epochs) || 10,
-        batch_size: parseInt(batchSize) || 32,
+        epochs: parseInt(epochs, 10) || 10,
+        batch_size: parseInt(batchSize, 10) || 32,
         learning_rate: parseFloat(lr) || 0.00002,
-        hyperparams: {
-          maxSeqLen,
-          warmup,
-          dropout,
-          notes,
-        },
+        status: 'queued',
+        hyperparams: [
+          { name: 'maxSeqLen', value: maxSeqLen, type: 'number' },
+          { name: 'warmup', value: warmup, type: 'number' },
+          { name: 'dropout', value: dropout, type: 'number' },
+        ],
+        notes: notes.trim() || null,
       });
       onSuccess();
     } catch (err) {
-      console.error('Failed to run experiment', err);
-      onSuccess();
+      console.error('Failed to log experiment', err);
+      setError(err.message || 'Failed to save experiment. Please verify your backend is running.');
     } finally {
       setSaving(false);
     }
@@ -140,15 +146,15 @@ export default function NewExperiment({ onBack, onSuccess }) {
       {step === 'dataset' && (
         <div className="new-exp-space-y-4">
           <p className="new-exp-section-title">Select a dataset and version to train on</p>
-          
+
           {loadingDatasets ? (
             <div style={{ padding: '30px', textAlign: 'center', color: '#6B7C93' }}>Loading available datasets…</div>
           ) : datasets.length === 0 ? (
             <div style={{ padding: '30px', textAlign: 'center', color: '#6B7C93', background: '#F8FAFC', borderRadius: '12px', border: '1px dashed #CBD5E1' }}>
               <p style={{ fontWeight: 600, color: '#0B1220', marginBottom: '6px' }}>No datasets available</p>
-              <p style={{ fontSize: '13px', marginBottom: '14px' }}>Upload a dataset first before running an experiment.</p>
+              <p style={{ fontSize: '13px', marginBottom: '14px' }}>Upload a dataset first before logging an experiment.</p>
               <button onClick={onBack} className="new-exp-primary-btn" style={{ margin: '0 auto' }}>
-                Go to Datasets
+                Back to Experiments
               </button>
             </div>
           ) : (
@@ -305,7 +311,7 @@ export default function NewExperiment({ onBack, onSuccess }) {
             <div className="new-exp-summary-grid">
               {[
                 { label: 'Dataset', val: `${selectedDataset?.name || 'Dataset'} (${datasetVersion})` },
-                { label: 'Model', val: model },
+                { label: 'Model', val: `${model} (${modelFamily})` },
                 { label: 'Framework', val: framework },
                 { label: 'GPU', val: gpu },
                 { label: 'Learning Rate', val: lr },
@@ -320,6 +326,12 @@ export default function NewExperiment({ onBack, onSuccess }) {
               ))}
             </div>
           </div>
+
+          {error && (
+            <div style={{ padding: '10px 14px', borderRadius: '8px', background: '#FEF2F2', border: '1px solid #FECACA', color: '#B91C1C', fontSize: '13px' }}>
+              {error}
+            </div>
+          )}
         </div>
       )}
 
@@ -327,6 +339,7 @@ export default function NewExperiment({ onBack, onSuccess }) {
       <div className="new-exp-footer">
         <button
           onClick={stepIdx === 0 ? onBack : () => {
+            setError('');
             if (step === 'model') setStep('dataset');
             else if (step === 'params') setStep('model');
             else if (step === 'review') setStep('params');
@@ -341,16 +354,16 @@ export default function NewExperiment({ onBack, onSuccess }) {
             <svg width="13" height="13" fill="none" viewBox="0 0 13 13"><path d="M4.5 3L8.5 6.5L4.5 10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/></svg>
           </button>
         ) : (
-          <button onClick={handleRun} disabled={!name || saving} className="new-exp-run-btn">
+          <button onClick={handleRun} disabled={!name.trim() || saving} className="new-exp-run-btn">
             {saving ? (
               <>
                 <svg className="animate-spin" width="14" height="14" viewBox="0 0 14 14" fill="none"><circle cx="7" cy="7" r="5" stroke="white" strokeWidth="2" strokeDasharray="20" strokeLinecap="round"/></svg>
-                Queuing...
+                Saving...
               </>
             ) : (
               <>
                 <svg width="13" height="13" fill="none" viewBox="0 0 13 13"><polygon points="3,2 11,6.5 3,11" fill="white"/></svg>
-                Run Experiment
+                Log Experiment
               </>
             )}
           </button>

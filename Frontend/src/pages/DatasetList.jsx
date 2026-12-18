@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
-import { fetchDatasets } from '../lib/api';
+import { fetchDatasets, deleteDataset } from '../lib/api';
+import ConfirmModal from '../components/ConfirmModal';
 import './DatasetList.css';
 
 function QualityBadge({ score }) {
@@ -27,7 +28,7 @@ function DatasetIcon({ type }) {
   return <svg width="15" height="15" fill="none" viewBox="0 0 15 15"><ellipse cx="7.5" cy="4.5" rx="4.5" ry="1.8" stroke="#0F9D8A" strokeWidth="1.3"/><path d="M3 4.5v3c0 1 2.02 1.8 4.5 1.8S12 8.5 12 7.5v-3" stroke="#0F9D8A" strokeWidth="1.3"/><path d="M3 7.5v3c0 1 2.02 1.8 4.5 1.8S12 11.5 12 10.5v-3" stroke="#0F9D8A" strokeWidth="1.3"/></svg>;
 }
 
-function DatasetRow({ ds, onSelect }) {
+function DatasetRow({ ds, onSelect, onDelete }) {
   const name = ds.name || 'Untitled Dataset';
   const owner = ds.owner || 'You';
   const type = ds.type || 'Tabular';
@@ -57,12 +58,31 @@ function DatasetRow({ ds, onSelect }) {
       <span className="datasetlist-num-cell">{cols}</span>
       <QualityBadge score={quality} />
       <span className="datasetlist-time-cell">{updated}</span>
-      <button
-        onClick={e => { e.stopPropagation(); onSelect(); }}
-        className="datasetlist-open-btn"
-      >
-        Open
-      </button>
+      <div className="datasetlist-row-actions">
+        <button
+          onClick={e => { e.stopPropagation(); onSelect(); }}
+          className="datasetlist-open-btn"
+        >
+          Open
+        </button>
+        <button
+          type="button"
+          title="Delete dataset"
+          aria-label={`Delete ${name}`}
+          onClick={e => {
+            e.stopPropagation();
+            onDelete?.(ds);
+          }}
+          className="datasetlist-delete-btn"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+            <polyline points="3 6 5 6 21 6" />
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+            <path d="M10 11v6M14 11v6" />
+            <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+          </svg>
+        </button>
+      </div>
     </div>
   );
 }
@@ -73,6 +93,9 @@ export default function DatasetList({ onSelect, onUpload }) {
   const [filter, setFilter] = useState('all');
   const [sort, setSort] = useState('updated');
   const [search, setSearch] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
 
   useEffect(() => {
     let mounted = true;
@@ -91,6 +114,21 @@ export default function DatasetList({ onSelect, onUpload }) {
       clearInterval(interval);
     };
   }, []);
+
+  async function confirmDelete() {
+    if (!deleteTarget?.id || deleting) return;
+    setDeleting(true);
+    setDeleteError('');
+    try {
+      await deleteDataset(deleteTarget.id);
+      setDatasets(prev => prev.filter(item => item.id !== deleteTarget.id));
+      setDeleteTarget(null);
+    } catch (err) {
+      setDeleteError(err.message || 'Failed to delete dataset.');
+    } finally {
+      setDeleting(false);
+    }
+  }
 
   const filtered = datasets
     .filter(d => filter === 'all' || d.type === filter)
@@ -166,7 +204,9 @@ export default function DatasetList({ onSelect, onUpload }) {
           ))}
         </div>
         <div>
-          {filtered.length === 0 ? (
+          {loading ? (
+            <div style={{ textAlign: 'center', padding: '48px 16px', color: '#64748B' }}>Loading datasets…</div>
+          ) : filtered.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '48px 16px', color: '#64748B' }}>
               <p style={{ fontWeight: 600, color: '#0F172A', marginBottom: 4 }}>No datasets found</p>
               <p style={{ fontSize: '13px', marginBottom: 16 }}>Upload your first dataset to start tracking versions and data quality.</p>
@@ -176,11 +216,28 @@ export default function DatasetList({ onSelect, onUpload }) {
             </div>
           ) : (
             filtered.map(ds => (
-              <DatasetRow key={ds.id} ds={ds} onSelect={() => onSelect(ds.id)} />
+              <DatasetRow
+                key={ds.id}
+                ds={ds}
+                onSelect={() => onSelect(ds.id)}
+                onDelete={(target) => { setDeleteError(''); setDeleteTarget(target); }}
+              />
             ))
           )}
         </div>
       </div>
+
+      <ConfirmModal
+        open={!!deleteTarget}
+        title="Delete Dataset"
+        itemName={deleteTarget?.name || deleteTarget?.id?.slice(0, 8)}
+        message="This will permanently delete the dataset, all of its version snapshots, cached files, and linked lineage nodes. This action cannot be undone."
+        confirmLabel="Delete Dataset"
+        loading={deleting}
+        error={deleteError}
+        onConfirm={confirmDelete}
+        onCancel={() => !deleting && setDeleteTarget(null)}
+      />
     </div>
   );
 }
