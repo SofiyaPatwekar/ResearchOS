@@ -150,8 +150,12 @@ def profile_dataset(df: pd.DataFrame, file_size_bytes: int = 0) -> Dict[str, Any
     dup_rows = int(df.duplicated().sum())
     dup_pct = round((dup_rows / total_rows * 100), 2) if total_rows > 0 else 0.0
 
-    # Column Schema
+    # Column Schema + Consistency Checks
     schema = []
+    mixed_or_empty_cols = 0
+    outlier_cells = 0
+    numeric_cells = 0
+
     for col in df.columns:
         col_series = df[col]
         dtype_str = str(col_series.dtype)
@@ -171,6 +175,28 @@ def profile_dataset(df: pd.DataFrame, file_size_bytes: int = 0) -> Dict[str, Any
         null_col_pct = round((null_cnt / total_rows * 100), 1) if total_rows > 0 else 0.0
         unique_cnt = int(col_series.nunique(dropna=True))
 
+        if null_col_pct >= 95.0:
+            mixed_or_empty_cols += 1
+        elif friendly_type == "String / Categorical" and total_rows >= 10:
+            non_null = col_series.dropna()
+            if len(non_null) > 0:
+                numeric_like = pd.to_numeric(non_null, errors="coerce").notna().sum()
+                if 0 < numeric_like < len(non_null):
+                    mixed_or_empty_cols += 1
+
+        if pd.api.types.is_numeric_dtype(col_series) and not pd.api.types.is_bool_dtype(col_series):
+            non_null_num = col_series.dropna()
+            n_num = len(non_null_num)
+            if n_num >= 8 and unique_cnt > 2:
+                numeric_cells += n_num
+                q1 = float(non_null_num.quantile(0.25))
+                q3 = float(non_null_num.quantile(0.75))
+                iqr = q3 - q1
+                if iqr > 0:
+                    lower = q1 - 1.5 * iqr
+                    upper = q3 + 1.5 * iqr
+                    outlier_cells += int(((non_null_num < lower) | (non_null_num > upper)).sum())
+
         # Sample values (up to 3 non-null converted to strings)
         samples = [str(v) for v in col_series.dropna().head(3).tolist()]
 
@@ -184,23 +210,78 @@ def profile_dataset(df: pd.DataFrame, file_size_bytes: int = 0) -> Dict[str, Any
             "samples": samples,
         })
 
-    # Quality score (0-100)
-    # Deductions: missing values up to 40 pts, duplicates up to 30 pts, empty columns up to 30 pts
-    empty_cols = sum(1 for c in schema if c["null_pct"] >= 95.0)
-    empty_col_pct = (empty_cols / total_cols * 100) if total_cols > 0 else 0.0
+    # Quality dimensions (0-100 each)
+    consistency_issue_pct = round((mixed_or_empty_cols / total_cols * 100), 2) if total_cols > 0 else 0.0
+    outlier_pct = round((outlier_cells / numeric_cells * 100), 2) if numeric_cells > 0 else 0.0
 
-    deduction = (missing_pct * 0.4) + (dup_pct * 0.3) + (empty_col_pct * 0.3)
-    quality_score = max(5, int(round(100 - deduction)))
+    completeness = max(0.0, round(100.0 - missing_pct, 1))
+    uniqueness = max(0.0, round(100.0 - dup_pct, 1))
+    consistency = max(0.0, round(100.0 - consistency_issue_pct, 1))
+    range_hygiene = max(0.0, round(100.0 - min(outlier_pct * 2.0, 100.0), 1))
 
-    # Quality breakdown metrics
-    completeness = max(0, round(100 - missing_pct, 1))
-    uniqueness = max(0, round(100 - dup_pct, 1))
-    validity = max(0, round(100 - empty_col_pct, 1))
+    # Weighted quality score (0-100)
+    quality_score = max(
+        5,
+        min(
+            100,
+            int(round(
+                completeness * 0.35
+                + uniqueness * 0.25
+                + consistency * 0.20
+                + range_hygiene * 0.20
+            )),
+        ),
+    )
 
     quality_breakdown = [
-        {"metric": "Completeness", "score": completeness, "status": "Good" if completeness >= 85 else "Review"},
-        {"metric": "Uniqueness", "score": uniqueness, "status": "Good" if uniqueness >= 90 else "Warning"},
-        {"metric": "Schema Validity", "score": validity, "status": "Good" if validity >= 90 else "Warning"},
+        {
+            "label": "Completeness",
+            "metric": "Completeness",
+            "score": completeness,
+            "status": "Good" if completeness >= 90 else "Review" if completeness >= 75 else "Warning",
+            "issues": total_nulls,
+            "detail": (
+                "No missing cells detected across all columns."
+                if total_nulls == 0
+                else f"{total_nulls:,} missing cells ({missing_pct}% of dataset)."
+            ),
+        },
+        {
+            "label": "Uniqueness",
+            "metric": "Uniqueness",
+            "score": uniqueness,
+            "status": "Good" if uniqueness >= 90 else "Review" if uniqueness >= 75 else "Warning",
+            "issues": dup_rows,
+            "detail": (
+                "All rows are unique (0 exact duplicates)."
+                if dup_rows == 0
+                else f"{dup_rows:,} duplicate rows ({dup_pct}% of rows)."
+            ),
+        },
+        {
+            "label": "Schema Consistency",
+            "metric": "Schema Consistency",
+            "score": consistency,
+            "status": "Good" if consistency >= 90 else "Review" if consistency >= 75 else "Warning",
+            "issues": mixed_or_empty_cols,
+            "detail": (
+                f"All {total_cols} columns have consistent types and values."
+                if mixed_or_empty_cols == 0
+                else f"{mixed_or_empty_cols} column(s) mostly empty or mixed-type."
+            ),
+        },
+        {
+            "label": "Outlier Hygiene",
+            "metric": "Outlier Hygiene",
+            "score": range_hygiene,
+            "status": "Good" if range_hygiene >= 90 else "Review" if range_hygiene >= 75 else "Warning",
+            "issues": outlier_cells,
+            "detail": (
+                "Numeric distributions are within expected IQR bounds."
+                if outlier_cells == 0
+                else f"{outlier_cells:,} extreme IQR outlier values ({outlier_pct}% of numeric cells)."
+            ),
+        },
     ]
 
     size_str = format_size(file_size_bytes) if file_size_bytes > 0 else format_size(df.memory_usage(deep=True).sum())
