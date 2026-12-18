@@ -329,13 +329,109 @@
   color: #A0AEBF;
 }
 
+.datasetdetail-overview-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+@media (max-width: 960px) {
+  .datasetdetail-overview-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.datasetdetail-quality-card {
+  background: linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 100%);
+  border-radius: 14px;
+  border: 1px solid #E2E8F0;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.05);
+  padding: 20px;
+  text-align: center;
+}
+
+.datasetdetail-grade-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 9999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  margin-top: 6px;
+}
+
+.datasetdetail-grade-pill.high {
+  background-color: #ECFDF5;
+  color: #059669;
+  border: 1px solid #A7F3D0;
+}
+
+.datasetdetail-grade-pill.med {
+  background-color: #FFFBEB;
+  color: #D97706;
+  border: 1px solid #FDE68A;
+}
+
+.datasetdetail-grade-pill.low {
+  background-color: #FEF2F2;
+  color: #DC2626;
+  border: 1px solid #FECACA;
+}
+
+.datasetdetail-mini-dims {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid #E2E8F0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  text-align: left;
+}
+
 .datasetdetail-tag-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
-  padding: 4px 12px;
-  background-color: #F0F4F8;
-  color: #3A4A5C;
+  padding: 4px 10px;
+  background-color: #F1F5F9;
+  color: #334155;
   border-radius: 9999px;
   border: 1px solid #E2E8F0;
+}
+
+.datasetdetail-tag-remove {
+  background: none;
+  border: none;
+  color: #94A3B8;
+  cursor: pointer;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+}
+
+.datasetdetail-tag-remove:hover {
+  color: #DC2626;
+}
+
+.datasetdetail-empty-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background-color: #F8FAFC;
+  border: 1px dashed #CBD5E1;
+  color: #64748B;
+  font-size: 12.5px;
+}
+
+.datasetdetail-empty-box.ok {
+  background-color: #ECFDF5;
+  border: 1px solid #A7F3D0;
+  color: #065F46;
 }
 
 /* Versions Table */

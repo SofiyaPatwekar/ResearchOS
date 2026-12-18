@@ -5,7 +5,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from core.database import db_delete, db_get, db_get_one, db_patch, db_post, log_activity
 from dataset_versioning.drift_engine import calculate_pca_drift
 from dataset_versioning.hasher import compute_file_sha256
-from dataset_versioning.profiler import load_dataframe, profile_dataset
+from dataset_versioning.profiler import format_size, load_dataframe, profile_dataset
 from dataset_versioning.storage import get_dataset_file_path, save_dataset_file
 
 
@@ -170,14 +170,18 @@ async def _upsert_dataset_from_sdk(
     ds_name = ds_item.get("name") or "Dataset"
     rows = int(ds_item.get("rows_count") or 0)
     cols = int(ds_item.get("columns_count") or 0)
-    size_mb = round((ds_item.get("size_bytes") or 0) / (1024 * 1024), 2)
-    size_str = f"{size_mb} MB" if size_mb > 0 else f"{ds_item.get('size_bytes', 0)} B"
+    size_bytes = int(ds_item.get("size_bytes") or 0)
+    size_str = ds_item.get("size_str") or format_size(size_bytes)
     col_names = ds_item.get("columns") or []
     dtypes = ds_item.get("dtypes") or {}
-    col_schema = [
+    col_schema = ds_item.get("column_schema") or [
         {"name": str(c), "type": dtypes.get(str(c), "Unknown"), "null_pct": 0.0, "unique_count": 0}
         for c in col_names
     ]
+    quality_score = int(ds_item.get("quality_score") or 100)
+    quality_breakdown = ds_item.get("quality_breakdown") or []
+    missing_pct = float(ds_item.get("missing_values_pct") or 0.0)
+    duplicates_pct = float(ds_item.get("duplicates_pct") or 0.0)
 
     # 1. Exact SHA-256 match on datasets
     if sha:
@@ -240,8 +244,12 @@ async def _upsert_dataset_from_sdk(
                 "author": "Tracking SDK",
                 "note": f"New fingerprint detected ({sha[:8]})" if sha else "Captured by SDK",
                 "status": "active",
+                "missing_values": missing_pct,
+                "duplicates": duplicates_pct,
+                "quality_score": quality_score,
                 "sha256": sha or None,
                 "column_schema": col_schema,
+                "quality_breakdown": quality_breakdown,
             },
         )
         patch_ds: Dict[str, Any] = {
@@ -249,6 +257,8 @@ async def _upsert_dataset_from_sdk(
             "rows_count": rows,
             "columns_count": cols,
             "size_str": size_str,
+            "quality_score": quality_score,
+            "quality_breakdown": quality_breakdown,
             "updated_at": datetime.now(timezone.utc).isoformat(),
         }
         if sha:
@@ -268,6 +278,8 @@ async def _upsert_dataset_from_sdk(
         "rows_count": rows,
         "columns_count": cols,
         "size_str": size_str,
+        "quality_score": quality_score,
+        "quality_breakdown": quality_breakdown,
         "column_schema": col_schema,
     }
     if sha:
@@ -292,8 +304,12 @@ async def _upsert_dataset_from_sdk(
             "author": "Tracking SDK",
             "note": f"Path: {ds_item.get('path', '')}",
             "status": "active",
+            "missing_values": missing_pct,
+            "duplicates": duplicates_pct,
+            "quality_score": quality_score,
             "sha256": sha or None,
             "column_schema": col_schema,
+            "quality_breakdown": quality_breakdown,
         },
     )
     return target_ds_id, "V1", "created"
@@ -486,9 +502,14 @@ async def process_tracking_batch(
                 "gpu": environment.get("accelerator") or "CPU",
                 "hyperparams": formatted_hp,
                 "metrics_history": metrics_history,
+                "roc_curve": exp_item.get("roc_curve") or [],
+                "confusion_matrix": exp_item.get("confusion_matrix") or [],
+                "confusion_labels": exp_item.get("confusion_labels") or [],
             }
-            for m_key in ("accuracy", "precision", "recall", "f1", "loss", "roc_curve"):
+            for m_key in ("accuracy", "precision", "recall", "f1", "loss", "auc"):
                 m_val = metrics.get(m_key) if metrics.get(m_key) is not None else exp_item.get(m_key)
+                if m_key == "auc" and m_val is None:
+                    m_val = metrics.get("roc_auc") if metrics.get("roc_auc") is not None else exp_item.get("roc_auc")
                 if m_val is not None:
                     exp_data[m_key] = m_val
             if "epochs" in hyperparams:

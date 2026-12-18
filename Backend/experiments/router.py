@@ -75,10 +75,13 @@ class ExperimentCreate(BaseModel):
     recall: Optional[float] = None
     f1: Optional[float] = None
     loss: Optional[float] = None
+    auc: Optional[float] = None
     execution_time: Optional[str] = "0s"
     hyperparams: Optional[Any] = []
     metrics_history: Optional[List[Dict[str, Any]]] = []
     roc_curve: Optional[List[Dict[str, Any]]] = []
+    confusion_matrix: Optional[List[List[int]]] = []
+    confusion_labels: Optional[List[str]] = []
     notes: Optional[str] = None
 
 
@@ -89,10 +92,13 @@ class ExperimentUpdate(BaseModel):
     recall: Optional[float] = None
     f1: Optional[float] = None
     loss: Optional[float] = None
+    auc: Optional[float] = None
     execution_time: Optional[str] = None
     hyperparams: Optional[Any] = None
     metrics_history: Optional[List[Dict[str, Any]]] = None
     roc_curve: Optional[List[Dict[str, Any]]] = None
+    confusion_matrix: Optional[List[List[int]]] = None
+    confusion_labels: Optional[List[str]] = None
     notes: Optional[str] = None
 
 
@@ -132,10 +138,12 @@ async def create_experiment(data: ExperimentCreate, user: dict = Depends(get_cur
         "hyperparams": normalized_hp,
         "metrics_history": data.metrics_history or [],
         "roc_curve": data.roc_curve or [],
+        "confusion_matrix": data.confusion_matrix or [],
+        "confusion_labels": data.confusion_labels or [],
         "execution_time": data.execution_time or "0s",
         "status": status_val,
     }
-    for metric_key in ("accuracy", "precision", "recall", "f1", "loss"):
+    for metric_key in ("accuracy", "precision", "recall", "f1", "loss", "auc"):
         val = getattr(data, metric_key)
         if val is not None:
             payload[metric_key] = val
@@ -171,7 +179,7 @@ async def update_experiment(experiment_id: str, data: ExperimentUpdate, user: di
         if data.status not in {"queued", "running", "completed", "failed"}:
             raise HTTPException(status_code=400, detail="Invalid status")
         updates["status"] = data.status
-    for field in ("accuracy", "precision", "recall", "f1", "loss", "execution_time", "metrics_history", "roc_curve"):
+    for field in ("accuracy", "precision", "recall", "f1", "loss", "auc", "execution_time", "metrics_history", "roc_curve", "confusion_matrix", "confusion_labels"):
         val = getattr(data, field)
         if val is not None:
             updates[field] = val

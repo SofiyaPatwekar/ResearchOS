@@ -186,8 +186,10 @@ export function downloadVersionComparisonPdf({
   diffs,
   addedCols = [],
   removedCols = [],
+  typeChanges = [],
   pcaDriftList = [],
   maxShift = 0,
+  reconstructionMse = null,
 }) {
   const pdf = new PdfBuilder();
   const M = pdf.margin;
@@ -267,8 +269,22 @@ export function downloadVersionComparisonPdf({
     }
   }
 
+  // Data Type Changes
+  pdf.sectionTitle('Data Type Changes');
+  if (!typeChanges || typeChanges.length === 0) {
+    pdf.text(M, pdf.y, 'No data type changes detected between these versions.', { font: 'F1', size: 9.5, color: [0.42, 0.49, 0.58] });
+    pdf.y -= 18;
+  } else {
+    for (const tc of typeChanges) {
+      pdf.ensureSpace(18);
+      pdf.text(M + 6, pdf.y, `${tc.column}: ${tc.base_type} -> ${tc.head_type}`, { font: 'F3', size: 9.5, color: [0.22, 0.28, 0.36] });
+      pdf.y -= 15;
+    }
+  }
+
   // PCA Drift Analysis
-  pdf.sectionTitle(`PCA Drift Analysis (${maxShift > 0.3 ? 'Drift Detected' : 'Stable'})`);
+  const mseSuffix = reconstructionMse != null ? ` | MSE: ${Number(reconstructionMse).toFixed(4)}` : '';
+  pdf.sectionTitle(`PCA Drift Analysis (${maxShift > 0.3 ? 'Drift Detected' : 'Stable'}${mseSuffix})`);
   if (!pcaDriftList || pcaDriftList.length === 0) {
     pdf.text(M, pdf.y, 'No PCA drift metrics available for these versions.', { font: 'F1', size: 9.5, color: [0.42, 0.49, 0.58] });
     pdf.y -= 18;
@@ -311,6 +327,101 @@ export function downloadVersionComparisonPdf({
   const cTag = (compareVersion.version || 'compare').replace(/[^a-z0-9_-]+/gi, '_');
   a.href = url;
   a.download = `${safeName}_${bTag}_vs_${cTag}_report.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+export function downloadDatasetReportPdf(ds) {
+  const pdf = new PdfBuilder();
+  const M = pdf.margin;
+  const W = pdf.pageW - M * 2;
+
+  // Header banner
+  pdf.rect(M, pdf.y - 54, W, 62, [0.05, 0.10, 0.18]);
+  pdf.rect(M, pdf.y - 54, 5, 62, [0.06, 0.62, 0.54]);
+  pdf.text(M + 16, pdf.y - 16, 'ResearchOS - Dataset Quality & Version Report', { font: 'F2', size: 15, color: [1, 1, 1] });
+  pdf.text(M + 16, pdf.y - 34, `Dataset: ${ds.name || 'Dataset'}   |   Active Version: ${ds.currentVersion || 'V1'}   |   Type: ${ds.type || 'Tabular'}`, { font: 'F1', size: 10, color: [0.80, 0.92, 0.92] });
+  pdf.text(M + 16, pdf.y - 47, `Generated: ${new Date().toLocaleString()}`, { font: 'F1', size: 8.5, color: [0.60, 0.72, 0.80] });
+  pdf.y -= 74;
+
+  // Summary cards row
+  pdf.sectionTitle('Dataset Overview');
+  const cards = [
+    { label: 'Quality Score', val: `${ds.qualityScore ?? 100} / 100` },
+    { label: 'Total Rows', val: String(ds.rows ?? 0) },
+    { label: 'Columns', val: String(ds.columns ?? 0) },
+    { label: 'File Size', val: String(ds.size || '0 B') },
+  ];
+  const cardW = (W - 18) / 4;
+  cards.forEach((c, idx) => {
+    const cx = M + idx * (cardW + 6);
+    pdf.rect(cx, pdf.y - 42, cardW, 44, [0.97, 0.98, 0.99], [0.88, 0.91, 0.94]);
+    pdf.text(cx + 8, pdf.y - 14, c.label.toUpperCase(), { font: 'F2', size: 7.5, color: [0.42, 0.49, 0.58] });
+    pdf.text(cx + 8, pdf.y - 31, c.val, { font: 'F3', size: 11, color: [0.04, 0.07, 0.13] });
+  });
+  pdf.y -= 58;
+
+  // Quality Dimensions
+  pdf.sectionTitle('Quality Dimensions');
+  const qualityList = ds.quality || [];
+  if (qualityList.length === 0) {
+    pdf.text(M, pdf.y, 'No quality breakdown available.', { font: 'F1', size: 9.5, color: [0.42, 0.49, 0.58] });
+    pdf.y -= 18;
+  } else {
+    for (const q of qualityList) {
+      pdf.ensureSpace(26);
+      const label = q.label || q.metric || 'Dimension';
+      const score = Number(q.score ?? 100);
+      const barColor = score >= 90 ? [0.06, 0.73, 0.51] : score >= 75 ? [0.96, 0.62, 0.04] : [0.94, 0.27, 0.27];
+      pdf.text(M + 4, pdf.y, `${label}: ${score}/100`, { font: 'F2', size: 9.5 });
+      pdf.rect(M + 170, pdf.y - 2, 220, 8, [0.93, 0.95, 0.97]);
+      pdf.rect(M + 170, pdf.y - 2, Math.max(4, (score / 100) * 220), 8, barColor);
+      pdf.text(M + 402, pdf.y, q.status || '', { font: 'F3', size: 8.5, color: barColor });
+      pdf.y -= 13;
+      if (q.detail) {
+        pdf.text(M + 10, pdf.y, q.detail, { font: 'F1', size: 8.5, color: [0.42, 0.49, 0.58] });
+        pdf.y -= 13;
+      }
+    }
+  }
+
+  // Versions
+  pdf.sectionTitle(`Version History (${(ds.versions || []).length})`);
+  for (const v of (ds.versions || [])) {
+    pdf.ensureSpace(24);
+    pdf.text(
+      M + 4,
+      pdf.y,
+      `${v.version} [${v.status || 'active'}] | ${v.rows ?? 0} rows x ${v.columns ?? 0} cols | ${v.size || '-'} | Quality ${v.qualityScore ?? 100} | ${v.date || ''}`,
+      { font: 'F3', size: 8.5 },
+    );
+    pdf.y -= 14;
+  }
+
+  // Schema
+  pdf.sectionTitle(`Column Schema (${(ds.columnSchema || []).length} columns)`);
+  for (const col of (ds.columnSchema || []).slice(0, 40)) {
+    pdf.ensureSpace(16);
+    const miss = col.null_pct ?? col.missing ?? 0;
+    const uniq = col.unique_count ?? col.unique ?? '-';
+    pdf.text(
+      M + 4,
+      pdf.y,
+      `${col.name || 'col'} (${col.type || 'Unknown'}) | Missing: ${miss}% | Unique: ${uniq}`,
+      { font: 'F3', size: 8.5 },
+    );
+    pdf.y -= 13;
+  }
+
+  const bytes = pdf.buildBytes();
+  const blob = new Blob([bytes], { type: 'application/pdf' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const safeName = (ds.name || 'dataset').replace(/[^a-z0-9_-]+/gi, '_');
+  a.href = url;
+  a.download = `${safeName}_${ds.currentVersion || 'V1'}_report.pdf`;
   document.body.appendChild(a);
   a.click();
   a.remove();

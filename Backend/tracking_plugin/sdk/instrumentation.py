@@ -146,6 +146,52 @@ def _wrap_tabular_loader(fmt_name: str, source_kw: str = "filepath_or_buffer"):
                         name = f"{fmt_name}_query_dataset"
                         path_str = f"<{fmt_name}>"
 
+                    profile_meta: Dict[str, Any] = {}
+                    try:
+                        import pandas as pd
+                        if isinstance(res, pd.DataFrame) and len(res) > 0 and len(res.columns) > 0:
+                            from dataset_versioning.profiler import profile_dataset
+                            profile_meta = profile_dataset(res, file_size)
+                    except Exception:
+                        # Lightweight pure-pandas fallback when SDK is installed standalone outside Backend
+                        try:
+                            if hasattr(res, "isnull") and hasattr(res, "columns") and len(res) > 0:
+                                total_r = len(res)
+                                total_c = len(res.columns)
+                                total_nulls = int(res.isnull().sum().sum())
+                                miss_pct = round((total_nulls / max(1, total_r * total_c)) * 100, 2)
+                                dup_cnt = int(res.duplicated().sum()) if hasattr(res, "duplicated") else 0
+                                dup_pct = round((dup_cnt / max(1, total_r)) * 100, 2)
+                                col_schema = []
+                                for c in list(res.columns)[:100]:
+                                    s = res[c]
+                                    dt = str(s.dtype)
+                                    ftype = "Integer" if "int" in dt else "Float" if "float" in dt else "Boolean" if "bool" in dt else "DateTime" if "datetime" in dt else "String / Categorical"
+                                    nc = int(s.isnull().sum())
+                                    col_schema.append({
+                                        "name": str(c),
+                                        "type": ftype,
+                                        "raw_type": dt,
+                                        "null_count": nc,
+                                        "null_pct": round((nc / total_r) * 100, 1),
+                                        "unique_count": int(s.nunique(dropna=True)),
+                                    })
+                                comp = max(0.0, round(100.0 - miss_pct, 1))
+                                uniq = max(0.0, round(100.0 - dup_pct, 1))
+                                q_score = max(5, min(100, int(round(comp * 0.5 + uniq * 0.5))))
+                                profile_meta = {
+                                    "quality_score": q_score,
+                                    "missing_values_pct": miss_pct,
+                                    "duplicates_pct": dup_pct,
+                                    "column_schema": col_schema,
+                                    "quality_breakdown": [
+                                        {"label": "Completeness", "metric": "Completeness", "score": comp, "status": "Good" if comp >= 90 else "Review", "issues": total_nulls, "detail": "No missing cells detected." if total_nulls == 0 else f"{total_nulls} missing cells ({miss_pct}%)."},
+                                        {"label": "Uniqueness", "metric": "Uniqueness", "score": uniq, "status": "Good" if uniq >= 90 else "Warning", "issues": dup_cnt, "detail": "All rows are unique." if dup_cnt == 0 else f"{dup_cnt} duplicate rows ({dup_pct}%)."},
+                                    ],
+                                }
+                        except Exception:
+                            pass
+
                     buffer.add_dataset_event({
                         "name": name,
                         "path": path_str,
@@ -156,6 +202,7 @@ def _wrap_tabular_loader(fmt_name: str, source_kw: str = "filepath_or_buffer"):
                         "columns": col_names,
                         "dtypes": dtypes,
                         "size_bytes": file_size,
+                        **({k: v for k, v in profile_meta.items() if k in ("quality_score", "quality_breakdown", "column_schema", "missing_values_pct", "duplicates_pct", "size_str")}),
                     })
                 except Exception as exc:
                     _debug_log(f"Data loader hook error ({fmt_name}): {exc}")
@@ -239,7 +286,10 @@ def _wrap_metric_fn(metric_key: str):
             try:
                 norm = normalize_metric_value(metric_key, val)
                 if norm is not None:
-                    buffer.update_latest_experiment_metrics({metric_key: norm})
+                    updates = {metric_key: norm}
+                    if metric_key == "roc_auc":
+                        updates["auc"] = norm
+                    buffer.update_latest_experiment_metrics(updates)
             except Exception as exc:
                 _debug_log(f"Metric hook error ({metric_key}): {exc}")
             return val
@@ -247,6 +297,65 @@ def _wrap_metric_fn(metric_key: str):
         return wrapper
 
     return decorator
+
+
+def _downsample_roc_points(fpr_seq: Any, tpr_seq: Any, max_points: int = 60) -> List[Dict[str, float]]:
+    pairs = list(zip(fpr_seq, tpr_seq))
+    if len(pairs) > max_points:
+        step = (len(pairs) - 1) / (max_points - 1)
+        indices = sorted({round(i * step) for i in range(max_points)})
+        pairs = [pairs[idx] for idx in indices]
+    return [{"fpr": round(float(f), 4), "tpr": round(float(t), 4)} for f, t in pairs]
+
+
+def _wrap_confusion_matrix_fn(orig_fn):
+    @functools.wraps(orig_fn)
+    def wrapper(*args, **kwargs):
+        mat = orig_fn(*args, **kwargs)
+        try:
+            mat_list = [[int(x) for x in row] for row in mat.tolist()]
+            raw_labels = kwargs.get("labels")
+            if raw_labels is not None:
+                labels = [str(lb) for lb in raw_labels]
+            else:
+                y_true = args[0] if len(args) > 0 else kwargs.get("y_true")
+                y_pred = args[1] if len(args) > 1 else kwargs.get("y_pred")
+                uniq = set()
+                if y_true is not None:
+                    uniq.update(list(y_true))
+                if y_pred is not None:
+                    uniq.update(list(y_pred))
+                labels = [str(x) for x in sorted(uniq, key=lambda v: str(v))] if len(uniq) == len(mat_list) else [
+                    f"Class {i}" for i in range(len(mat_list))
+                ]
+            buffer.update_latest_experiment_fields({
+                "confusion_matrix": mat_list,
+                "confusion_labels": labels,
+            })
+        except Exception as exc:
+            _debug_log(f"confusion_matrix hook error: {exc}")
+        return mat
+
+    return wrapper
+
+
+def _wrap_roc_curve_fn(orig_fn):
+    @functools.wraps(orig_fn)
+    def wrapper(*args, **kwargs):
+        res = orig_fn(*args, **kwargs)
+        try:
+            fpr, tpr, _ = res
+            pts = _downsample_roc_points(fpr, tpr)
+            auc_est = 0.0
+            for i in range(1, len(fpr)):
+                auc_est += float(fpr[i] - fpr[i - 1]) * (float(tpr[i]) + float(tpr[i - 1])) / 2.0
+            buffer.update_latest_experiment_fields({"roc_curve": pts})
+            buffer.update_latest_experiment_metrics({"auc": round(abs(auc_est), 4)})
+        except Exception as exc:
+            _debug_log(f"roc_curve hook error: {exc}")
+        return res
+
+    return wrapper
 
 
 # ── Preprocessing Wrappers ───────────────────────────────────────────────────
@@ -339,6 +448,17 @@ def _wrap_keras_fit(orig_fit):
                     for k, vals in hist_dict.items():
                         if idx < len(vals):
                             ep_entry[k] = round(float(vals[idx]), 4)
+                    # Add normalized keys expected by ExperimentDetail TrainingTab
+                    train_acc_raw = ep_entry.get("accuracy", ep_entry.get("acc"))
+                    val_acc_raw = ep_entry.get("val_accuracy", ep_entry.get("val_acc"))
+                    if train_acc_raw is not None:
+                        ep_entry["trainAcc"] = normalize_metric_value("accuracy", train_acc_raw)
+                    if val_acc_raw is not None:
+                        ep_entry["valAcc"] = normalize_metric_value("accuracy", val_acc_raw)
+                    if "loss" in ep_entry:
+                        ep_entry["trainLoss"] = ep_entry["loss"]
+                    if "val_loss" in ep_entry:
+                        ep_entry["valLoss"] = ep_entry["val_loss"]
                     metrics_history.append(ep_entry)
 
                 final_metrics: Dict[str, Any] = {}
@@ -524,13 +644,34 @@ def patch_all():
 
         # 3. Scikit-learn estimators (registry + Pipeline + SearchCV)
         try:
+            from sklearn.base import BaseEstimator
             from sklearn.utils import all_estimators
 
-            for name, cls in all_estimators(type_filter=["classifier", "regressor", "cluster"]):
-                if "fit" in cls.__dict__ and callable(cls.__dict__["fit"]):
-                    _patch_attr(cls, "fit", _wrap_estimator_fit("Scikit-Learn"), f"sklearn.{cls.__module__}.{name}.fit")
-                if "score" in cls.__dict__ and callable(cls.__dict__["score"]):
-                    _patch_attr(cls, "score", _wrap_estimator_score, f"sklearn.{cls.__module__}.{name}.score")
+            def _find_defining_owner(cls_obj: type, attr_name: str) -> Optional[type]:
+                for base in cls_obj.__mro__:
+                    if base in (object, BaseEstimator):
+                        break
+                    if attr_name in base.__dict__ and callable(base.__dict__[attr_name]):
+                        return base
+                return None
+
+            for _, cls in all_estimators(type_filter=["classifier", "regressor", "cluster"]):
+                fit_owner = _find_defining_owner(cls, "fit")
+                if fit_owner is not None:
+                    _patch_attr(
+                        fit_owner,
+                        "fit",
+                        _wrap_estimator_fit("Scikit-Learn"),
+                        f"sklearn.{fit_owner.__module__}.{fit_owner.__name__}.fit",
+                    )
+                score_owner = _find_defining_owner(cls, "score")
+                if score_owner is not None:
+                    _patch_attr(
+                        score_owner,
+                        "score",
+                        _wrap_estimator_score,
+                        f"sklearn.{score_owner.__module__}.{score_owner.__name__}.score",
+                    )
 
             try:
                 from sklearn.pipeline import Pipeline
@@ -586,6 +727,8 @@ def patch_all():
             ]
             for fn_name, metric_key in metric_hooks:
                 _patch_attr(sk_metrics, fn_name, _wrap_metric_fn(metric_key), f"sklearn.metrics.{fn_name}")
+            _patch_attr(sk_metrics, "confusion_matrix", _wrap_confusion_matrix_fn, "sklearn.metrics.confusion_matrix")
+            _patch_attr(sk_metrics, "roc_curve", _wrap_roc_curve_fn, "sklearn.metrics.roc_curve")
         except ImportError:
             pass
 

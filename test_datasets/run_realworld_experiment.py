@@ -25,12 +25,20 @@ backend_dir = workspace_root / "Backend"
 if str(backend_dir) not in sys.path:
     sys.path.insert(0, str(backend_dir))
 
-import numpy as np
 import pandas as pd
 from sklearn.model_selection import train_test_split
 from sklearn.ensemble import RandomForestClassifier, GradientBoostingClassifier
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score
+from sklearn.metrics import (
+    accuracy_score,
+    confusion_matrix,
+    f1_score,
+    log_loss,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+    roc_curve,
+)
 
 # Import ResearchOS SDK (works installed via `pip install -e .` or directly from repo)
 try:
@@ -86,6 +94,7 @@ def run_experiment():
     rf_model = RandomForestClassifier(n_estimators=100, max_depth=5, random_state=42)
     rf_model.fit(X_train, y_train)
     rf_preds = rf_model.predict(X_test)
+    rf_probs = rf_model.predict_proba(X_test)[:, 1]
     rf_acc = accuracy_score(y_test, rf_preds)
     rf_f1 = f1_score(y_test, rf_preds, zero_division=0)
     ros.log_metrics({
@@ -93,22 +102,63 @@ def run_experiment():
         "precision": precision_score(y_test, rf_preds, zero_division=0),
         "recall": recall_score(y_test, rf_preds, zero_division=0),
         "f1": rf_f1,
+        "loss": log_loss(y_test, rf_probs),
     }, model_name="RandomForestClassifier")
-    print(f"  -> Random Forest Accuracy: {rf_acc:.3f} | F1: {rf_f1:.3f}")
+    ros.log_confusion_matrix(y_test, rf_preds, labels=["Benign", "Malignant"], model_name="RandomForestClassifier")
+    ros.log_roc_curve(y_test, rf_probs, model_name="RandomForestClassifier")
+    print(f"  -> Random Forest Accuracy: {rf_acc:.3f} | F1: {rf_f1:.3f} | AUC: {roc_auc_score(y_test, rf_probs):.3f}")
 
-    # Step 4: Train Model B - Logistic Regression (auto-intercepted!)
-    print("\n[4/5] Training Model B: LogisticRegression...")
+    # Step 4: Train Model B - Gradient Boosting with per-stage Training Curves!
+    print("\n[4/5] Training Model B: GradientBoostingClassifier (with epoch curves)...")
+    gb_model = GradientBoostingClassifier(n_estimators=20, learning_rate=0.1, max_depth=3, random_state=42)
+    gb_model.fit(X_train, y_train)
+    for stage_idx, (tr_prob, val_prob) in enumerate(
+        zip(gb_model.staged_predict_proba(X_train), gb_model.staged_predict_proba(X_test)),
+        start=1,
+    ):
+        tr_pred = (tr_prob[:, 1] >= 0.5).astype(int)
+        val_pred = (val_prob[:, 1] >= 0.5).astype(int)
+        ros.log_epoch(
+            stage_idx,
+            trainAcc=accuracy_score(y_train, tr_pred),
+            valAcc=accuracy_score(y_test, val_pred),
+            trainLoss=log_loss(y_train, tr_prob),
+            valLoss=log_loss(y_test, val_prob),
+        )
+    gb_preds = gb_model.predict(X_test)
+    gb_probs = gb_model.predict_proba(X_test)[:, 1]
+    gb_acc = accuracy_score(y_test, gb_preds)
+    gb_f1 = f1_score(y_test, gb_preds, zero_division=0)
+    ros.log_metrics({
+        "accuracy": gb_acc,
+        "precision": precision_score(y_test, gb_preds, zero_division=0),
+        "recall": recall_score(y_test, gb_preds, zero_division=0),
+        "f1": gb_f1,
+        "loss": log_loss(y_test, gb_probs),
+    }, model_name="GradientBoostingClassifier")
+    ros.log_confusion_matrix(y_test, gb_preds, labels=["Benign", "Malignant"], model_name="GradientBoostingClassifier")
+    ros.log_roc_curve(y_test, gb_probs, model_name="GradientBoostingClassifier")
+    print(f"  -> Gradient Boosting Accuracy: {gb_acc:.3f} | F1: {gb_f1:.3f} | AUC: {roc_auc_score(y_test, gb_probs):.3f}")
+
+    # Step 4b: Train Model C - Logistic Regression (auto-intercepted!)
+    print("\n[4b/5] Training Model C: LogisticRegression...")
     lr_model = LogisticRegression(C=0.8, max_iter=200)
     lr_model.fit(X_train, y_train)
     lr_preds = lr_model.predict(X_test)
+    lr_probs = lr_model.predict_proba(X_test)[:, 1]
     lr_acc = accuracy_score(y_test, lr_preds)
     lr_f1 = f1_score(y_test, lr_preds, zero_division=0)
+    confusion_matrix(y_test, lr_preds, labels=[0, 1])
+    roc_curve(y_test, lr_probs)
     ros.log_metrics({
         "accuracy": lr_acc,
         "precision": precision_score(y_test, lr_preds, zero_division=0),
         "recall": recall_score(y_test, lr_preds, zero_division=0),
         "f1": lr_f1,
+        "loss": log_loss(y_test, lr_probs),
     }, model_name="LogisticRegression")
+    ros.log_confusion_matrix(y_test, lr_preds, labels=["Benign", "Malignant"], model_name="LogisticRegression")
+    ros.log_roc_curve(y_test, lr_probs, model_name="LogisticRegression")
     print(f"  -> Logistic Regression Accuracy: {lr_acc:.3f} | F1: {lr_f1:.3f}")
 
     # Step 5: Stop tracking session and prompt review checklist
