@@ -117,7 +117,11 @@ class TestTrackingAPI(unittest.IsolatedAsyncioTestCase):
                     "framework": "Scikit-Learn",
                     "duration_str": "0.12s",
                     "hyperparams": {"n_estimators": 100},
-                    "metrics": {"accuracy": 92.5, "f1": 91.0},
+                    "metrics": {"accuracy": 92.5, "f1": 91.0, "auc": 0.9412},
+                    "metrics_history": [{"epoch": 1, "trainAcc": 85.0, "valAcc": 82.0, "trainLoss": 0.4, "valLoss": 0.45}],
+                    "roc_curve": [{"fpr": 0.0, "tpr": 0.0}, {"fpr": 1.0, "tpr": 1.0}],
+                    "confusion_matrix": [[7, 1], [0, 7]],
+                    "confusion_labels": ["Benign", "Malignant"],
                     "dataset_refs": ["abc123def456"],
                 }],
             }
@@ -134,6 +138,10 @@ class TestTrackingAPI(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(exp_inserts), 1)
             self.assertEqual(exp_inserts[0]["accuracy"], 92.5)
             self.assertEqual(exp_inserts[0]["f1"], 91.0)
+            self.assertEqual(exp_inserts[0]["auc"], 0.9412)
+            self.assertEqual(exp_inserts[0]["confusion_matrix"], [[7, 1], [0, 7]])
+            self.assertEqual(exp_inserts[0]["confusion_labels"], ["Benign", "Malignant"])
+            self.assertEqual(len(exp_inserts[0]["roc_curve"]), 2)
 
     async def test_upload_dataset_rejects_sha_mismatch(self):
         app.dependency_overrides[core_auth.get_current_user] = lambda: {

@@ -486,9 +486,14 @@ async def process_tracking_batch(
                 "gpu": environment.get("accelerator") or "CPU",
                 "hyperparams": formatted_hp,
                 "metrics_history": metrics_history,
+                "roc_curve": exp_item.get("roc_curve") or [],
+                "confusion_matrix": exp_item.get("confusion_matrix") or [],
+                "confusion_labels": exp_item.get("confusion_labels") or [],
             }
-            for m_key in ("accuracy", "precision", "recall", "f1", "loss", "roc_curve"):
+            for m_key in ("accuracy", "precision", "recall", "f1", "loss", "auc"):
                 m_val = metrics.get(m_key) if metrics.get(m_key) is not None else exp_item.get(m_key)
+                if m_key == "auc" and m_val is None:
+                    m_val = metrics.get("roc_auc") if metrics.get("roc_auc") is not None else exp_item.get("roc_auc")
                 if m_val is not None:
                     exp_data[m_key] = m_val
             if "epochs" in hyperparams:

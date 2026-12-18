@@ -77,6 +77,7 @@ CREATE TABLE IF NOT EXISTS public.experiments (
     recall NUMERIC(6, 2) DEFAULT NULL,
     f1 NUMERIC(6, 2) DEFAULT NULL,
     loss NUMERIC(8, 4) DEFAULT NULL,
+    auc NUMERIC(6, 4) DEFAULT NULL,
     execution_time VARCHAR(100) DEFAULT '0s',
     gpu VARCHAR(100) DEFAULT 'CPU',
     framework VARCHAR(100) DEFAULT 'PyTorch',
@@ -86,6 +87,8 @@ CREATE TABLE IF NOT EXISTS public.experiments (
     hyperparams JSONB DEFAULT '[]'::jsonb,
     metrics_history JSONB DEFAULT '[]'::jsonb,
     roc_curve JSONB DEFAULT '[]'::jsonb,
+    confusion_matrix JSONB DEFAULT '[]'::jsonb,
+    confusion_labels JSONB DEFAULT '[]'::jsonb,
     created_at TIMESTAMPTZ DEFAULT NOW(),
     updated_at TIMESTAMPTZ DEFAULT NOW()
 );
@@ -155,6 +158,9 @@ ALTER TABLE public.dataset_versions ADD COLUMN IF NOT EXISTS pca_drift JSONB DEF
 ALTER TABLE public.dataset_versions ADD COLUMN IF NOT EXISTS quality_breakdown JSONB DEFAULT '[]'::jsonb;
 ALTER TABLE public.tracking_sessions ADD COLUMN IF NOT EXISTS consent JSONB DEFAULT '{}'::jsonb;
 ALTER TABLE public.tracking_sessions ADD COLUMN IF NOT EXISTS environment JSONB DEFAULT '{}'::jsonb;
+ALTER TABLE public.experiments ADD COLUMN IF NOT EXISTS auc NUMERIC(6, 4) DEFAULT NULL;
+ALTER TABLE public.experiments ADD COLUMN IF NOT EXISTS confusion_matrix JSONB DEFAULT '[]'::jsonb;
+ALTER TABLE public.experiments ADD COLUMN IF NOT EXISTS confusion_labels JSONB DEFAULT '[]'::jsonb;
 
 -- ── 9. ACTIVITIES LOG TABLE ─────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS public.activities (

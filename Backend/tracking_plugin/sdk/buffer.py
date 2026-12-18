@@ -150,6 +150,9 @@ class SessionBuffer:
                             "duration_str": event.get("duration_str", "0s"),
                             "metrics": {**exp.get("metrics", {}), **dict(event.get("metrics") or {})},
                             "metrics_history": event.get("metrics_history") or exp.get("metrics_history", []),
+                            "roc_curve": event.get("roc_curve") or exp.get("roc_curve", []),
+                            "confusion_matrix": event.get("confusion_matrix") or exp.get("confusion_matrix", []),
+                            "confusion_labels": event.get("confusion_labels") or exp.get("confusion_labels", []),
                             "dataset_refs": dataset_refs,
                             "status": event.get("status", "completed"),
                             "_model_bound": True,
@@ -160,6 +163,9 @@ class SessionBuffer:
             entry.setdefault("run_id", f"run-{uuid.uuid4().hex[:8]}")
             entry.setdefault("metrics", {})
             entry.setdefault("metrics_history", [])
+            entry.setdefault("roc_curve", [])
+            entry.setdefault("confusion_matrix", [])
+            entry.setdefault("confusion_labels", [])
             entry.setdefault("status", "completed")
             entry["dataset_refs"] = event.get("dataset_refs") or dataset_refs
             entry["timestamp"] = _utc_now_iso()
@@ -213,6 +219,34 @@ class SessionBuffer:
                 target = self.experiments[-1]
             if target is not None:
                 target.setdefault("metrics_history", []).append(epoch_entry)
+
+    def update_latest_experiment_fields(
+        self,
+        fields: Dict[str, Any],
+        model_name: Optional[str] = None,
+        run_id: Optional[str] = None,
+    ) -> bool:
+        """Attaches structured artifacts (roc_curve, confusion_matrix, confusion_labels) to an experiment."""
+        with self._lock:
+            if not self.is_active or not self.experiments:
+                return False
+            target = None
+            if model_name:
+                for exp in reversed(self.experiments):
+                    if exp.get("model_name") == model_name or exp.get("name") == model_name:
+                        target = exp
+                        break
+            if target is None:
+                target_id = run_id or self.active_experiment_id
+                if target_id:
+                    for exp in reversed(self.experiments):
+                        if exp.get("run_id") == target_id:
+                            target = exp
+                            break
+            if target is None:
+                target = self.experiments[-1]
+            target.update(fields)
+            return True
 
     def log_metrics(self, metrics: Dict[str, Any], model_name: Optional[str] = None) -> bool:
         """Attach evaluation metrics to the matching (or latest) tracked experiment."""
