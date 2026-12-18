@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { fetchDataset, compareDatasetVersions } from '../lib/api';
+import { downloadVersionComparisonPdf } from '../lib/pdfReport';
 import './VersionComparison.css';
 
 function fmt(n) {
@@ -144,7 +145,20 @@ export default function VersionComparison({ datasetId, onBack }) {
           <h1 className="version-comp-title">Compare Versions — {ds.name}</h1>
           <p className="version-comp-subtitle">Side-by-side diff of dataset versions</p>
         </div>
-        <button className="version-comp-export-btn">
+        <button
+          type="button"
+          onClick={() => downloadVersionComparisonPdf({
+            datasetName: ds.name,
+            baseVersion: left,
+            compareVersion: right,
+            diffs: { rowDiff, colDiff, qualityDiff, missingDiff, dupDiff },
+            addedCols,
+            removedCols,
+            pcaDriftList,
+            maxShift,
+          })}
+          className="version-comp-export-btn"
+        >
           <svg width="13" height="13" fill="none" viewBox="0 0 13 13"><path d="M6.5 1v9M3.5 7l3 3 3-3M2 11h9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round"/></svg>
           Export Report
         </button>

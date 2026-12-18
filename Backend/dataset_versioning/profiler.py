@@ -1,7 +1,7 @@
 import io
 import json
 from pathlib import Path
-from typing import Dict, Any, Union, Optional
+from typing import Dict, Any, Union
 import pandas as pd
 import numpy as np
 

@@ -1,4 +1,4 @@
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, Optional
 import pandas as pd
 from dataset_versioning.storage import get_dataset_file_path
 from dataset_versioning.profiler import load_dataframe

@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from typing import Optional, List, Dict, Any
+from typing import Optional, List
 from core.auth import get_current_user
 from core.database import db_get, db_get_one, db_post, log_activity
 

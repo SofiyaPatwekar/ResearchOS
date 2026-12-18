@@ -17,7 +17,6 @@ import pandas as pd
 from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import RandomForestClassifier
 
-from dataset_versioning.hasher import compute_file_sha256
 from dataset_versioning.profiler import profile_dataset
 from dataset_versioning.drift_engine import calculate_pca_drift
 from dataset_versioning.comparator import compare_dataset_versions
@@ -91,7 +90,7 @@ def test_tracking_sdk():
     temp_df.to_csv(temp_csv, index=False)
 
     # 1. Activate tracking
-    session_id = sdk.start(project_id="proj-demo-1")
+    sdk.start(project_id="proj-demo-1")
 
     # 2. User loads data with standard pandas (non-invasive intercept)
     df_loaded = pd.read_csv(temp_csv)
