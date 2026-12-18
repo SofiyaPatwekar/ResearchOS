@@ -1,81 +1,186 @@
 import { useState, useRef, useEffect } from 'react';
 import './Copilot.css';
+import './CopilotSteps.css';
+import { fetchProjects } from '../lib/api';
+import { askCopilot } from '../lib/copilotApi';
+
+const ALL = '__all__';
 
 const SUGGESTIONS = [
-  'Which dataset version gave the highest accuracy?',
-  'What changed between Dataset V2 and V3?',
+  'Which experiment has the highest accuracy?',
+  'Why did Experiment 25 perform better than Experiment 20?',
   'Which experiments used learning rate 0.01?',
-  'Why did accuracy drop?',
-  'Which preprocessing steps were used?',
+  'Which runs had overfitting problems?',
+  'What is the average accuracy per dataset version?',
 ];
+
+const nowLabel = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
 const INITIAL = [
   {
     role: 'assistant',
-    content: "Hi Alex! I'm your Research Copilot. I have full context of your datasets, experiments, and research lineage. Ask me anything about your workspace.\n\nYou have **6 datasets**, **8 experiments**, and your best result is **94.2% accuracy** (BERT-Large on PubMed-2024 V4).",
-    time: 'Just now',
+    content: "Hi! I'm your Research Copilot. Pick a project above and ask about its experiments, dataset versions, notes and lineage. Every answer shows the records it came from.",
+    time: nowLabel(),
   },
 ];
 
-function parseMarkdown(text) {
-  return text.split('\n').map((line, i) => {
-    const parts = line.split(/(\*\*[^*]+\*\*)/g);
-    return (
-      <p key={i} style={i > 0 ? { marginTop: '6px' } : { margin: 0 }}>
-        {parts.map((p, j) =>
-          p.startsWith('**') && p.endsWith('**')
-            ? <strong key={j} style={{ fontWeight: 600, color: '#0B1220' }}>{p.slice(2, -2)}</strong>
-            : p
-        )}
-      </p>
-    );
+function inline(text) {
+  return text.split(/(\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/g).map((p, j) => {
+    if (p.length > 4 && p.startsWith('**') && p.endsWith('**')) return <strong key={j} style={{ fontWeight: 600, color: '#0B1220' }}>{p.slice(2, -2)}</strong>;
+    if (p.length > 2 && p.startsWith('*') && p.endsWith('*')) return <em key={j}>{p.slice(1, -1)}</em>;
+    return p;
   });
 }
 
-function CardBlock({ card }) {
-  const colors = {
-    dataset:    { bg: '#E6F7F5', border: '#0F9D8A', label: 'Dataset',    icon: '📦' },
-    experiment: { bg: '#EDE9FE', border: '#7C3AED', label: 'Experiment', icon: '🧪' },
-    lineage:    { bg: '#DBEAFE', border: '#3B82F6', label: 'Lineage',    icon: '🔗' },
-    insight:    { bg: '#FEF3C7', border: '#D97706', label: 'Insight',    icon: '💡' },
-  };
-  const c = colors[card.type] || colors.dataset;
+const isTableRow = line => /^\s*\|.*\|\s*$/.test(line);
+const isDivider = line => /^\s*\|[\s|:-]+\|\s*$/.test(line);
+const cells = line => line.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+
+// Paragraphs, bullets, **bold**, *italic* and simple | tables |.
+function parseMarkdown(text) {
+  const lines = text.split('\n'), out = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (isTableRow(lines[i]) && lines[i + 1] && isDivider(lines[i + 1])) {
+      const head = cells(lines[i]), body = [];
+      i += 2;
+      while (i < lines.length && isTableRow(lines[i])) body.push(cells(lines[i++]));
+      i--;
+      out.push(
+        <div key={`t${i}`} className="copilot-table-wrap">
+          <table className="copilot-table">
+            <thead><tr>{head.map((h, j) => <th key={j}>{inline(h)}</th>)}</tr></thead>
+            <tbody>{body.map((r, k) => <tr key={k}>{r.map((c, j) => <td key={j}>{inline(c)}</td>)}</tr>)}</tbody>
+          </table>
+        </div>);
+      continue;
+    }
+    if (!lines[i].trim() && out.length) continue;        // blank lines only separate blocks
+    out.push(<p key={i} style={out.length ? { marginTop: '6px' } : { margin: 0 }}>{inline(lines[i].replace(/^\s*[*-]\s+/, '• '))}</p>);
+  }
+  return out;
+}
+
+const BOX_W = 100, BOX_H = 34, GAP_X = 84, GAP_Y = 22;
+const short = (text, n) => (text.length > n ? `${text.slice(0, n - 1)}…` : text);
+
+// Left-to-right layers: a node sits one column after the furthest-back node that feeds it.
+function layoutGraph(graph) {
+  const depth = Object.fromEntries(graph.nodes.map(n => [n.id, 0]));
+  for (let i = 0; i < graph.nodes.length; i++) {
+    graph.edges.forEach(e => { depth[e.to] = Math.max(depth[e.to], depth[e.from] + 1); });
+  }
+  const layers = {};
+  graph.nodes.forEach(n => { (layers[Math.min(depth[n.id], graph.nodes.length)] ||= []).push(n); });
+  const pos = {};
+  Object.entries(layers).forEach(([d, list]) => list.forEach((n, row) => {
+    pos[n.id] = { x: 8 + d * (BOX_W + GAP_X), y: 8 + row * (BOX_H + GAP_Y) };
+  }));
+  const columns = Object.keys(layers).length;
+  const rows = Math.max(...Object.values(layers).map(l => l.length));
+  return { pos, width: 16 + columns * BOX_W + (columns - 1) * GAP_X, height: 16 + rows * BOX_H + (rows - 1) * GAP_Y };
+}
+
+function LineageGraph({ graph }) {
+  if (!graph?.nodes?.length || !graph?.edges?.length) return null;
+  const { pos, width, height } = layoutGraph(graph);
+  const byId = Object.fromEntries(graph.nodes.map(n => [n.id, n]));
   return (
-    <div className="copilot-card-block" style={{ borderColor: c.border }}>
-      <div className="copilot-card-hdr" style={{ backgroundColor: c.bg, color: c.border }}>
-        <span>{c.icon}</span>{c.label}: {card.title}
-      </div>
-      <div className="copilot-card-grid">
-        {card.items.map((it, i) => (
-          <div key={i} className="copilot-card-item">
-            <span className="copilot-card-lbl">{it.label}:</span>
-            <span className="copilot-card-val">{it.value}</span>
-          </div>
-        ))}
+    <div className="copilot-graph">
+      <div className="copilot-graph-title">Lineage</div>
+      <div className="copilot-graph-scroll">
+        <svg viewBox={`0 0 ${width} ${height}`} style={{ width: '100%', maxWidth: width, height: 'auto' }} role="img" aria-label="Lineage graph">
+          <defs>
+            <marker id="lg-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+              <path d="M0,0 L8,4 L0,8 z" fill="#94A3B8" />
+            </marker>
+          </defs>
+          {graph.edges.map((e, i) => {
+            const a = pos[e.from], b = pos[e.to];
+            if (!a || !b) return null;
+            const x1 = a.x + BOX_W, y1 = a.y + BOX_H / 2, x2 = b.x, y2 = b.y + BOX_H / 2, mid = (x1 + x2) / 2;
+            return (
+              <g key={i}>
+                <path d={`M${x1},${y1} C${mid},${y1} ${mid},${y2} ${x2},${y2}`} className="copilot-graph-edge" markerEnd="url(#lg-arrow)" />
+                {e.label && <text x={mid} y={(y1 + y2) / 2 - 6} className="copilot-graph-edge-label" textAnchor="middle">{short(e.label, 14)}<title>{e.label}</title></text>}
+              </g>
+            );
+          })}
+          {graph.nodes.map(n => (
+            <g key={n.id} transform={`translate(${pos[n.id].x},${pos[n.id].y})`}>
+              <rect width={BOX_W} height={BOX_H} rx="8" className={`copilot-graph-node ${n.kind}${n.focus ? ' focus' : ''}`} />
+              <text x={BOX_W / 2} y={BOX_H / 2 + 4} textAnchor="middle" className="copilot-graph-label">{short(byId[n.id].id, 15)}<title>{n.id}</title></text>
+            </g>
+          ))}
+        </svg>
       </div>
     </div>
   );
 }
 
+function Steps({ trace }) {
+  if (!trace?.length) return null;
+  return (
+    <details className="copilot-steps">
+      <summary>How I got this · {trace.length} step{trace.length > 1 ? 's' : ''}</summary>
+      {trace.map((step, i) => (
+        <div key={i} className="copilot-step">
+          <div className="copilot-step-head">{i + 1}. {step.action}</div>
+          {step.thought && <p className="copilot-step-thought">{step.thought}</p>}
+          <pre className="copilot-step-pre">
+            {step.action === 'query_database' && step.input?.sql ? step.input.sql : JSON.stringify(step.input)}
+          </pre>
+          <details>
+            <summary>Records returned</summary>
+            <pre className="copilot-step-pre">{JSON.stringify(step.observation, null, 2)}</pre>
+          </details>
+        </div>
+      ))}
+    </details>
+  );
+}
+
 export default function Copilot() {
   const [messages, setMessages] = useState(INITIAL);
+  const historyStart = useRef(1);   // index 0 is the greeting
   const [input, setInput] = useState('');
   const [typing, setTyping] = useState(false);
+  const [projects, setProjects] = useState([]);
+  const [projectId, setProjectId] = useState('');
   const bottomRef = useRef(null);
+
+  useEffect(() => {
+    fetchProjects().then(list => {
+      setProjects(list);
+      if (list.length) setProjectId(prev => prev || list[0].id);
+    });
+  }, []);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, typing]);
 
-  function send(text) {
+  // Earlier messages for context. A new project (or "All my projects") starts a fresh context.
+  function recentHistory() {
+    return messages.slice(historyStart.current).filter(m => !m.failed && m.content)
+      .slice(-6).map(m => ({ role: m.role, content: m.content }));
+  }
+
+  async function send(text) {
     if (!text.trim() || typing) return;
-    setMessages(prev => [...prev, { role: 'user', content: text, time: 'Just now' }]);
+    setMessages(prev => [...prev, { role: 'user', content: text, time: nowLabel() }]);
     setInput('');
+    if (!projectId) {
+      setMessages(prev => [...prev, { role: 'assistant', time: nowLabel(), failed: true,
+        content: 'Please create a project first, or choose "All my projects".' }]);
+      return;
+    }
     setTyping(true);
-    setTimeout(() => {
-      setTyping(false);
-      setMessages(prev => [...prev, { role: 'assistant', time: 'Just now', ...getReply(text) }]);
-    }, 1200 + Math.random() * 400);
+    const result = await askCopilot(projectId === ALL ? null : projectId, text, recentHistory());
+    setTyping(false);
+    setMessages(prev => [...prev, {
+      role: 'assistant', time: nowLabel(), content: result.answer || 'No answer was returned.',
+      trace: result.trace, graph: result.graph, failed: !result.ok,
+    }]);
   }
 
   const showSuggestions = messages.length <= 1;
@@ -93,13 +198,18 @@ export default function Copilot() {
           </div>
           <div className="copilot-title-info">
             <h1 className="copilot-title">Research Copilot</h1>
-            <p className="copilot-subtitle">AI-powered assistant with full workspace context</p>
+            <p className="copilot-subtitle">Answers from your project records, with the evidence shown</p>
           </div>
           <div className="copilot-stats-right">
-            <span className="copilot-stats-text">6 datasets · 8 experiments · 1 project</span>
+            <select className="copilot-project-select" value={projectId}
+              onChange={e => { historyStart.current = messages.length; setProjectId(e.target.value); }} aria-label="Project">
+              {projects.length === 0 && <option value="">No projects</option>}
+              {projects.length > 0 && <option value={ALL}>All my projects</option>}
+              {projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
             <div className="copilot-context-badge">
               <div className="copilot-context-dot animate-pulse" />
-              Context loaded
+              Project context
             </div>
           </div>
         </div>
@@ -118,9 +228,10 @@ export default function Copilot() {
                 </div>
               )}
               <div className={`copilot-msg-bubble-wrap ${msg.role}`}>
-                <div className={`copilot-msg-bubble ${msg.role}`}>
+                <div className={`copilot-msg-bubble ${msg.role}${msg.failed ? ' failed' : ''}`}>
                   {parseMarkdown(msg.content)}
-                  {msg.cards?.map((card, ci) => <CardBlock key={ci} card={card} />)}
+                  <LineageGraph graph={msg.graph} />
+                  <Steps trace={msg.trace} />
                 </div>
                 <p className="copilot-msg-time">{msg.time}</p>
               </div>
@@ -188,160 +299,4 @@ export default function Copilot() {
       </div>
     </div>
   );
-}
-
-function getReply(query) {
-  const q = query.toLowerCase();
-
-  if (q.includes('highest accuracy') || (q.includes('dataset version') && q.includes('accuracy'))) {
-    return {
-      content: "**PubMed-2024 V4** produced the highest accuracy across all experiments — **94.2%** with BERT-Large fine-tuning (Experiment #5).\n\nHere's the accuracy by dataset version:",
-      cards: [
-        {
-          type: 'dataset',
-          title: 'PubMed-2024 Version Comparison',
-          items: [
-            { label: 'V1', value: '89.4% (BERT-Base, exp-007)' },
-            { label: 'V2', value: '90.1% (BERT-Base, exp-002)' },
-            { label: 'V3', value: '92.7% (RoBERTa-Large, exp-008)' },
-            { label: 'V4 ★', value: '94.2% (BERT-Large, exp-001)' },
-          ],
-        },
-        {
-          type: 'insight',
-          title: 'Key factor',
-          items: [
-            { label: 'Change', value: '+300K records via Data Expansion' },
-            { label: 'Columns', value: '12 → 14 (+MeSH fields)' },
-            { label: 'Size', value: '2.7 GB → 3.2 GB' },
-            { label: 'Accuracy gain', value: '+1.5pp over V3' },
-          ],
-        },
-      ],
-    };
-  }
-
-  if ((q.includes('v2') && q.includes('v3')) || q.includes('changed between')) {
-    return {
-      content: "Here's what changed between **PubMed-2024 V2** and **V3**:",
-      cards: [
-        {
-          type: 'dataset',
-          title: 'V2 → V3 Diff',
-          items: [
-            { label: 'Rows',    value: '1.76M → 2.1M (+340K)' },
-            { label: 'Columns', value: '8 → 12 (+4 cols)' },
-            { label: 'Size',    value: '2.0 GB → 2.7 GB' },
-            { label: 'Author',  value: 'V2: Aman · V3: Sara' },
-          ],
-        },
-        {
-          type: 'lineage',
-          title: 'Transformations applied',
-          items: [
-            { label: 'Step 1', value: 'Tokenization (BERT WordPiece)' },
-            { label: 'Step 2', value: 'MeSH Annotation (29K terms)' },
-            { label: 'Tool',   value: 'HuggingFace + MetaMap' },
-            { label: 'Coverage', value: '93% of abstracts' },
-          ],
-        },
-      ],
-    };
-  }
-
-  if (q.includes('learning rate') && (q.includes('0.01') || q.includes('lr'))) {
-    return {
-      content: "No experiments in your workspace used **learning rate 0.01** — that's higher than typical for BERT fine-tuning. Here are your experiments by learning rate:",
-      cards: [
-        {
-          type: 'experiment',
-          title: 'Experiments by Learning Rate',
-          items: [
-            { label: '2e-5',  value: 'BERT-Large ft v3 (94.2%)' },
-            { label: '3e-5',  value: 'BERT-Base Baseline (89.4%)' },
-            { label: '1e-5',  value: 'RoBERTa-Large (92.7%)' },
-            { label: '5e-5',  value: 'Climate TFT (88.9%)' },
-          ],
-        },
-        {
-          type: 'insight',
-          title: 'Recommendation',
-          items: [
-            { label: 'Best LR',  value: '2e-5 (BERT-Large)' },
-            { label: 'Avoid',    value: '>5e-5 (causes instability)' },
-            { label: 'Pattern',  value: 'Lower LR → higher F1 on PubMed' },
-            { label: 'Tip',      value: 'Use warmup_steps=500' },
-          ],
-        },
-      ],
-    };
-  }
-
-  if (q.includes('accuracy drop') || q.includes('why did') || q.includes('dropped')) {
-    return {
-      content: "Based on your experiment logs, accuracy drops in your workspace correlate with three causes:\n\n**1. Dataset shift** — V1 test set had 6% duplicate abstracts, inflating baseline metrics by ~2pp.\n\n**2. Learning rate too high** — Experiments with LR > 4e-5 showed loss spikes at epoch 3–4.\n\n**3. Batch size mismatch** — Running with batch=16 vs batch=32 produces ~1.5% lower accuracy on PubMed.",
-      cards: [
-        {
-          type: 'experiment',
-          title: 'Affected Experiments',
-          items: [
-            { label: 'exp-002', value: 'LR spike at epoch 4 → 88.1%' },
-            { label: 'exp-004', value: 'Batch=16 underfit → 86.9%' },
-            { label: 'exp-007', value: 'Dedup issue → 89.4% (adjusted)' },
-            { label: 'Recovery', value: 'Standardized to LR=2e-5, batch=32' },
-          ],
-        },
-      ],
-    };
-  }
-
-  if (q.includes('preprocessing') || q.includes('preprocessing steps') || q.includes('pipeline')) {
-    return {
-      content: "Your **PubMed-2024** pipeline includes the following preprocessing steps recorded in the lineage graph:",
-      cards: [
-        {
-          type: 'lineage',
-          title: 'Preprocessing Pipeline',
-          items: [
-            { label: 'Step 1', value: 'Deduplication (MD5 hash)' },
-            { label: 'Step 2', value: 'BERT WordPiece Tokenization' },
-            { label: 'Step 3', value: 'MeSH Annotation (MetaMap)' },
-            { label: 'Step 4', value: 'Data Expansion (+300K records)' },
-          ],
-        },
-        {
-          type: 'insight',
-          title: 'Impact on accuracy',
-          items: [
-            { label: 'Dedup',   value: '+0.8% F1 (V1→V2)' },
-            { label: 'Tokenize', value: 'Required for BERT' },
-            { label: 'MeSH',    value: '+1.4% recall (entity types)' },
-            { label: 'Expand',  value: '+1.5% overall (V3→V4)' },
-          ],
-        },
-      ],
-    };
-  }
-
-  if (q.includes('best') && q.includes('model')) {
-    return {
-      content: "Your best performing model is **BERT-Large** with **94.2% accuracy** (F1: 94.2%, AUC: 0.978) on the PubMed-2024 V4 evaluation set.\n\nLeaderboard:",
-      cards: [
-        {
-          type: 'experiment',
-          title: 'Model Leaderboard',
-          items: [
-            { label: '#1 BERT-Large',   value: '94.2% acc · F1 94.2%' },
-            { label: '#2 RoBERTa-Large', value: '92.7% acc · F1 92.6%' },
-            { label: '#3 BERT-Base',    value: '89.4% acc · F1 89.3%' },
-            { label: 'Running',         value: 'ResNet-50 (87.1% so far)' },
-          ],
-        },
-      ],
-    };
-  }
-
-  return {
-    content: "Based on your workspace, here's a summary:\n\n**6 datasets** across NLP, Vision, and Tabular domains. **8 experiments** completed — best accuracy **94.2%** (BERT-Large on PubMed-2024 V4).\n\nWant me to analyze a specific dataset version, compare experiments, trace a lineage path, or investigate an accuracy drop?",
-  };
 }

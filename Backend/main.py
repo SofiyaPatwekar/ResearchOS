@@ -18,6 +18,7 @@ from experiments.router import router as experiments_router
 from projects.router import router as projects_router
 from lineage.router import router as lineage_router
 from settings.router import router as settings_router
+from copilot.router import router as copilot_router
 
 app = FastAPI(
     title="ResearchOS API",
@@ -50,6 +51,8 @@ app.include_router(experiments_router)
 app.include_router(projects_router)
 app.include_router(lineage_router)
 app.include_router(settings_router)
+app.include_router(copilot_router)
+
 
 # ── Health Check ──────────────────────────────────────────────────────────────
 @app.get("/")
